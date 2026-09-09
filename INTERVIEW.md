@@ -8,6 +8,8 @@
 
 - 终态枚举：`completed` / `max_turns` / `budget_exceeded` / `interrupted` / `error`。
   对应退出码：0（completed）/ 1（其余失败）/ 130（SIGINT 惯例）。
+  注：`budget_exceeded` 在 REPL 交互模式是 warn（警告一次后继续，模仿 Claude Code），
+  只有 `-p`/评测管线保留硬中止——预算策略用 `budget_policy` 参数注入，不设第二条代码路径。
 - 状态机驱动评测管线：bench 靠退出码判分，`--stats-json` 把 轮数/token/耗时/状态
   落盘成机器契约（所有 graceful 终态都记账，唯一例外是外部强杀 timeout——进程没机会写）。
 - 工程取舍：为什么用退出码而非输出文本判分？——文本不可靠（模型自报"成功"可能是幻觉），
@@ -33,13 +35,18 @@
 
 - L1 截断：丢弃最旧的 assistant 细节；L2 摘要：把旧历史压成一段摘要（专门摘要 prompt）。
 - 权衡本质：保留"当前任务上下文" vs 腾出"窗口空间"；截断丢细节、摘要丢精确度，
-  摘要生成本身也耗 token。阈值可配（默认窗口 80% 触发）。
+  摘要生成本身也耗 token。阈值可配（默认窗口 80% 触发），触发判据优先用每轮 API
+  返回的真实 `prompt_tokens`（实测值），本地估算只作首轮兜底——曾因估算偏差 10 倍
+  （估算 20k vs 实际 210k）导致压缩从不触发，改用实测值根治。
 - 工程取舍：auto 与手动共用同一实现（/compact 手动触发 = 阈值拉低到 0 的 auto）。
 
 ## 5. token 估算误差与在线校准
 
-- 字符→token 的经验系数有误差（中文/代码差异大）；方案是**在线校准**：
-  每次真实 API 用量回填后反推实际系数，逐步逼近，误差收敛。
+- 字符→token 的经验系数有误差（中文/代码差异大）；早期方案是**在线校准**：
+  每次真实 API 用量回填后反推实际系数（EMA 收敛）。
+- 后来发现校准收敛慢、单轮 prompt 组成差异大，误差可达 10 倍，于是**压缩决策改用
+  真实 `usage.prompt_tokens` 实测值**（每轮响应天然携带），本地估算/校准仅用于状态栏
+  与 `/context` 展示口径。面试点：什么时候该"算得准"（决策）、什么时候该"估得快"（展示）。
 
 ## 6. MCP 握手流程 + framing（M6 核心）
 
@@ -120,6 +127,20 @@
 - 工程取舍：CLAUDE.md 只做"注入"，不做热重载/变更监听——加载发生在会话创建时，
   复杂度可控；真需要感知文件变更属于后续增强。
 
+## 14. 权限系统分层（命令白名单）
+
+- 判定链四层优先级：内置黑名单（绝对拦截）→ 用户 `deny_commands`（额外拦截）→
+  用户 `allow_commands`（免确认）→ 会话内精确串记忆 → 确认。**顺序即安全语义**。
+- 不可绕过关系：`allow` 只能把「确认」降为「免确认」，不能把「拦截」升为「放行」；
+  `deny` 优先于 `allow`（同时命中 deny 生效）；内置黑名单对 `--yolo` 也不解锁。
+- 匹配语义：glob 通配符（`fnmatch.fnmatchcase`，大小写敏感、跨平台一致），
+  例如 `pytest*` 命中 `pytest -q`——这是"精确串记忆"的粒度升级，与考点 12 的
+  守卫边界同源：白名单用通配符声明"一类命令"，而不是"首 token"（批准 `python -m
+  pytest` 绝不连带放行任意 python 代码）。
+- 工程取舍：为什么 allow 配置放 config.toml 平铺键而不是 `[permissions]` 段？——
+  项目手写 TOML 子集解析器不支持顶层表，平铺键是零依赖前提下的最小改动；
+  `--yolo` 是全局开关、allow 是细粒度声明，两者互补而非替代。
+
 ---
 
 ## 附：项目演进与代码位置速查
@@ -129,6 +150,7 @@
 | Agent Loop | `mncc/agent/loop.py` | `run_agent_loop` |
 | 压缩 | `mncc/agent/context.py` | L1/L2、校准 |
 | 工具门禁 | `mncc/tools/base.py` | `ToolRegistry.execute` |
+| 权限分层 | `mncc/safety/guard.py` | `CommandGuard.check`（黑名单→deny→allow→精确串） |
 | MCP framing | `mncc/mcp/protocol.py` | `encode_message` / `decode_message` |
 | MCP 生命周期 | `mncc/mcp/client.py` | `McpClient.connect/close`、`attach_mcp_tools` |
 | 评测 | `bench/runner.py`、`bench/report.py` | 判分与报告 |

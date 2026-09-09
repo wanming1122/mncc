@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/wanming1122/mncc/actions/workflows/ci.yml/badge.svg)](https://github.com/wanming1122/mncc/actions/workflows/ci.yml)
 
-**当前状态：M6 完成** —— 手写 MCP 客户端（JSON-RPC over stdio，零 SDK）+ CI + 发布 + INTERVIEW.md + README 补全，306 项测试全绿（304 通过 + 2 跳过，含本机 `mcp__echo__echo` 端到端验收）。路线图见文末。
+**当前状态：M6 完成 + 工程收尾** —— 手写 MCP 客户端（JSON-RPC over stdio，零 SDK）+ 全屏 TUI + 会话持久化（/save /resume）+ git 集成（/diff /commit）+ CLAUDE.md 项目记忆 + 命令权限白名单（allow/deny_commands）+ CI + 发布，362 项测试全绿（362 通过 + 2 跳过，测试覆盖率 88%，含本机 `mcp__echo__echo` 端到端验收）。路线图见文末。
 
 ## 安装
 
@@ -43,6 +43,9 @@ compact_threshold = 0.8         # 估算用量超过窗口 80% 时触发 auto-co
 summary_max_tokens = 500        # 摘要输出 token 上限
 # ---- M6：MCP 远端工具（可选；无此配置则 MCP 不启用）----
 # mcp_servers = [{ name = "echo", command = "python", args = ["-m", "mncc.mcp.echo_server"] }]
+# ---- 命令权限白名单（可选；glob 通配符，大小写敏感）----
+# allow_commands = ["pytest*", "python -m pytest*", "git status", "git diff*"]
+# deny_commands = ["git push*", "rm *"]
 ```
 
 环境变量 `MNCC_BASE_URL` / `MNCC_MODEL` 可临时覆盖；命令行 `--model` 优先级最高。
@@ -52,6 +55,10 @@ summary_max_tokens = 500        # 摘要输出 token 上限
 （评测管线）超预算硬中止（退出码 1，bench 成本护栏）。
 `mcp_servers` 校验：`name` 限 `[a-z0-9_-]+`（防命名空间注入）、`command` 非空、`args` 为字符串数组；
 连接失败的 server 只在 stderr 警告并跳过，不拖垮主流程。
+`allow_commands` / `deny_commands`：命令权限白名单（glob 通配符、大小写敏感）。命中的命令
+免确认（allow）或额外拦截（deny）；判定优先级为「内置黑名单（绝对）→ deny → allow → 会话内
+已授权精确串」，deny 优先于 allow、allow 不能绕过黑名单。只作用于 `run_command`，是 `--yolo`
+之外更细粒度的免确认手段。
 
 ## 使用
 
@@ -177,7 +184,7 @@ bench/
   report.py           # 跑分表与前后对比表生成（README 数据管道）
   tasks/              # 20 任务：meta.toml + init/ + task.md + test.py（3 个 smoke 含 cassette.json）
   results/            # 每轮跑分 JSON（git_head/label/config 快照/逐任务明细/汇总）
-tests/                # 单元测试 306 项，LLM 一律 mock，MCP 用自写/echo server
+tests/                # 单元测试 362 项，LLM 一律 mock，MCP 用自写/echo server
 ```
 
 ## 设计决策与局限
@@ -202,7 +209,8 @@ tests/                # 单元测试 306 项，LLM 一律 mock，MCP 用自写/e
 ## 开发
 
 ```bash
-python -m pytest     # 单元测试（304 passed + 2 skipped）
+python -m pytest     # 单元测试（362 passed + 2 skipped）
+python -m pytest --cov=mncc --cov-report=term-missing  # 测试覆盖率（当前 88%）
 python -m ruff check .  # lint（零报错）
 python bench/runner.py --mode mock  # bench 管线冒烟（无 API）
 ```
