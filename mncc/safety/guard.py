@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -98,23 +99,44 @@ _BLOCK_HINT = (
 
 
 class CommandGuard:
-    """黑名单必拦截；其余命令首次执行需确认；授权按精确命令串会话级记忆。"""
+    """黑名单必拦截；其余命令首次执行需确认；授权按精确命令串会话级记忆。
 
-    def __init__(self) -> None:
+    allow/deny 是用户配置的命令白名单/额外拦截（glob 通配符），判定优先级：
+    黑名单（绝对）→ deny → allow → 会话内已授权精确串 → confirm。
+    allow 只能把 confirm 降为 allow，不能把黑名单/deny 的 block 升为 allow。
+    """
+
+    def __init__(self, *, allow: tuple[str, ...] = (), deny: tuple[str, ...] = ()) -> None:
         self._approved: set[str] = set()
+        self._allow = allow
+        self._deny = deny
 
     def check(self, cmd: str) -> CommandVerdict:
         cmd = cmd.strip()
         if not cmd:
             return CommandVerdict("block", "空命令")
-        # 黑名单先于已授权集合判断：approve 没有解锁黑名单的能力（决策 1），
+        # 黑名单先于一切判断：approve / allow 配置都没有解锁黑名单的能力（决策 1），
         # 顺序反了就会出现"批准过的 rm -rf 反而放行"的漏洞
         for pattern, reason in _BLOCKED_PATTERNS:
             if re.search(pattern, cmd, re.IGNORECASE):
                 return CommandVerdict("block", reason)
+        # deny 先于 allow：同时命中时 deny 生效（安全默认，对齐 Claude Code）
+        if self._matches(cmd, self._deny):
+            return CommandVerdict("block", "命中 deny_commands 配置")
+        # 用户白名单：命中的命令免确认
+        if self._matches(cmd, self._allow):
+            return CommandVerdict("allow")
         if cmd in self._approved:
             return CommandVerdict("allow")
         return CommandVerdict("confirm")
+
+    def _matches(self, cmd: str, patterns: tuple[str, ...]) -> bool:
+        """glob 通配符匹配（fnmatchcase 大小写敏感、跨平台一致）；空 pattern 跳过。"""
+        for pattern in patterns:
+            pattern = pattern.strip()
+            if pattern and fnmatch.fnmatchcase(cmd, pattern):
+                return True
+        return False
 
     def approve(self, cmd: str) -> None:
         """记住已授权的精确命令串。不是按程序名首 token：授权粒度必须

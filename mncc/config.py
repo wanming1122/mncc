@@ -41,6 +41,10 @@ class Config:
     summary_max_tokens: int = 500
     # ---- M6：MCP server 列表（D2）。cli 层再转成 McpServerConfig，避免反向依赖 mcp 包 ----
     mcp_servers: tuple[dict[str, object], ...] = ()
+    # ---- 命令权限白名单（glob 通配符）：allow 免确认、deny 额外拦截。
+    # 平铺键而非 [permissions] 段：手写 TOML 子集解析器不支持顶层表。----
+    allow_commands: tuple[str, ...] = ()
+    deny_commands: tuple[str, ...] = ()
 
 
 _CONFIG_FIELDS = {f.name for f in fields(Config)}
@@ -221,11 +225,23 @@ def load_config(
             raise ConfigError("配置项 compact_threshold 必须是 0 到 1 之间的小数（不含 0）")
     if "mcp_servers" in raw:
         raw["mcp_servers"] = _validate_mcp_servers(raw["mcp_servers"])
+    for key in ("allow_commands", "deny_commands"):
+        if key in raw:
+            raw[key] = _validate_string_list(key, raw[key])
 
     config = Config(**raw)  # type: ignore[arg-type] # 各键的类型已逐项校验
     if not config.base_url.strip():
         raise ConfigError("base_url 不能为空")
     return config
+
+
+def _validate_string_list(key: str, value: object) -> tuple[str, ...]:
+    """校验字符串数组配置（allow_commands/deny_commands 用）：必须为数组、元素全为字符串。"""
+    if not isinstance(value, list):
+        raise ConfigError(f"配置项 {key} 必须是字符串数组")
+    if any(not isinstance(item, str) for item in value):
+        raise ConfigError(f"配置项 {key} 的数组元素必须是字符串")
+    return tuple(value)
 
 
 def _validate_mcp_servers(value: object) -> tuple[dict[str, object], ...]:

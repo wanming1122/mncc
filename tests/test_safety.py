@@ -158,3 +158,51 @@ def test_rm_mention_in_comment_not_blocked(cmd_guard: CommandGuard) -> None:
     """echo 里的字符串不是命令……正则只能看形态；这里只验证不误杀纯文本场景。"""
     # echo "use rm -rf carefully"：echo 后整段是参数，不该拦
     assert cmd_guard.check("echo use rm carefully") != "block"
+
+
+# ---- CommandGuard 命令白名单（allow/deny）----
+
+
+def test_allow_wildcard_matches_variants() -> None:
+    guard = CommandGuard(allow=("pytest*",))
+    assert guard.check("pytest -q").action == "allow"
+    assert guard.check("pytest tests/test_x.py").action == "allow"
+
+
+def test_allow_exact_pattern_does_not_prefix_match() -> None:
+    """精确 pattern 不做前缀匹配：`git status` 不放行 `git status --short`。"""
+    guard = CommandGuard(allow=("git status",))
+    assert guard.check("git status").action == "allow"
+    assert guard.check("git status --short").action == "confirm"
+
+
+def test_deny_wildcard_blocks() -> None:
+    guard = CommandGuard(deny=("git push*",))
+    assert guard.check("git push origin main").action == "block"
+
+
+def test_deny_takes_priority_over_allow() -> None:
+    guard = CommandGuard(allow=("git *",), deny=("git push*",))
+    assert guard.check("git status").action == "allow"
+    assert guard.check("git push origin main").action == "block"
+
+
+def test_allow_cannot_bypass_blacklist() -> None:
+    guard = CommandGuard(allow=("rm *",))
+    assert guard.check("rm -rf /tmp/x").action == "block"
+
+
+def test_allow_matching_is_case_sensitive() -> None:
+    guard = CommandGuard(allow=("pytest*",))
+    assert guard.check("PYTEST -q").action == "confirm"
+
+
+def test_unmatched_command_still_confirms() -> None:
+    guard = CommandGuard(allow=("pytest*",))
+    assert guard.check("npm test").action == "confirm"
+
+
+def test_empty_pattern_ignored() -> None:
+    guard = CommandGuard(allow=("", "pytest*"))
+    assert guard.check("pytest -q").action == "allow"
+    assert guard.check("npm test").action == "confirm"

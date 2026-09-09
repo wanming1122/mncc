@@ -239,6 +239,30 @@ class TestLoadConfig:
         with pytest.raises(ConfigError, match="summary_max_tokens"):
             load_config(None, global_path=g, project_path=tmp_path / "nope")
 
+    def test_allow_deny_commands_parsed(self, tmp_path) -> None:
+        g = self._write(
+            tmp_path / "g.toml",
+            'allow_commands = ["pytest*", "git diff*"]\ndeny_commands = ["git push*"]\n',
+        )
+        cfg = load_config(None, global_path=g, project_path=tmp_path / "nope")
+        assert cfg.allow_commands == ("pytest*", "git diff*")
+        assert cfg.deny_commands == ("git push*",)
+
+    def test_allow_commands_default_empty(self, tmp_path) -> None:
+        cfg = load_config(None, global_path=tmp_path / "nope", project_path=tmp_path / "n2")
+        assert cfg.allow_commands == ()
+        assert cfg.deny_commands == ()
+
+    def test_allow_commands_must_be_array(self, tmp_path) -> None:
+        g = self._write(tmp_path / "g.toml", 'allow_commands = "pytest*"\n')
+        with pytest.raises(ConfigError, match="allow_commands"):
+            load_config(None, global_path=g, project_path=tmp_path / "nope")
+
+    def test_allow_commands_element_must_be_string(self, tmp_path) -> None:
+        g = self._write(tmp_path / "g.toml", "allow_commands = [1]\n")
+        with pytest.raises(ConfigError, match="allow_commands"):
+            load_config(None, global_path=g, project_path=tmp_path / "nope")
+
 
 class TestResolveApiKey:
     def test_fallback_chain_priority(self, monkeypatch) -> None:

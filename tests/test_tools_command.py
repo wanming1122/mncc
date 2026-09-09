@@ -129,3 +129,20 @@ def test_command_variant_requires_confirm_again(cmd) -> None:
 def test_confirm_title_and_preview(cmd) -> None:
     assert "pytest" in cmd.confirm_title({"cmd": "python -m pytest"})
     assert cmd.preview({"cmd": "pytest -x"}) == "$ pytest -x"
+
+
+# ---- 命令白名单（allow/deny）----
+
+
+def test_allow_command_skips_confirm() -> None:
+    tool = RunCommandTool(CommandGuard(allow=("pytest*",)))
+    assert tool.needs_confirm({"cmd": "pytest -q"}) is False
+    assert tool.needs_confirm({"cmd": "npm test"}) is True
+
+
+def test_deny_command_blocks_without_confirm_prompt() -> None:
+    """deny 命中直接 block（run 拒绝），不弹确认（needs_confirm=False）。"""
+    tool = RunCommandTool(CommandGuard(deny=("git push*",)))
+    assert tool.needs_confirm({"cmd": "git push origin main"}) is False
+    with pytest.raises(Exception, match="拦截"):
+        tool.run("git push origin main", timeout=5)

@@ -109,12 +109,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def build_registry(root: Path | None = None) -> ToolRegistry:
+def build_registry(
+    root: Path | None = None,
+    *,
+    allow_commands: tuple[str, ...] = (),
+    deny_commands: tuple[str, ...] = (),
+) -> ToolRegistry:
     """M3 工具集：六个工具共用同一个安全锚点（工作区 + 命令守卫）。
 
     所有文件/搜索工具注入同一个 PathGuard 实例——"每一处文件操作都过
     同一道闸门"；RunCommandTool 单独注入 CommandGuard（命令的黑名单与
-    授权记忆是会话态，路径守卫只负责文件）。
+    授权记忆是会话态，路径守卫只负责文件）。allow_commands/deny_commands
+    是用户配置的命令白名单/额外拦截，透传给 CommandGuard。
     M6 的 MCP 远端工具（§5.A）将以 mcp__ 前缀挂到同一个 registry。
     """
     workspace = (root or Path.cwd()).resolve()
@@ -125,7 +131,9 @@ def build_registry(root: Path | None = None) -> ToolRegistry:
     registry.register(EditFileTool(path_guard))
     registry.register(ListDirTool(path_guard))
     registry.register(GrepTool(path_guard))
-    registry.register(RunCommandTool(CommandGuard()))
+    registry.register(
+        RunCommandTool(CommandGuard(allow=allow_commands, deny=deny_commands))
+    )
     return registry
 
 
@@ -584,7 +592,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_FAIL
 
     client = OpenAICompatClient(base_url=config.base_url, api_key=api_key, model=config.model)
-    registry = build_registry()
+    registry = build_registry(
+        allow_commands=config.allow_commands, deny_commands=config.deny_commands
+    )
     mcp_clients = _connect_mcp(registry, config.mcp_servers) if config.mcp_servers else []
     try:
         if args.task is not None:
