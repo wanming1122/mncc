@@ -85,6 +85,41 @@
 - 决策：无收益且更贵 → 回滚；对比表与原始数据全部保留，不美化。
 - 要点：**任何迭代改动都以 README 对比数据说话**；负样本和正样本一样是证据。
 
+## 11. 会话持久化的协议结构无损序列化
+
+- `/save` 把 `Session` 无损落盘：`messages`（含 assistant 的 `tool_calls` 与 `role=tool`
+  的 `tool_call_id`）+ 累计 `usage` + 最近实测上下文，都是普通 dict/list，直接 `json.dumps`。
+- 关键陷阱：**resume 后必须能直接续跑 agent 循环**——`tool_calls`/`tool` 消息的配对结构
+  若在序列化中丢失，恢复后的第一条请求会被服务端以协议非法拒掉（与考点 2 同源）。
+- system 消息**版本演进**：存档不覆盖 system，resume 时用当前 `SYSTEM_PROMPT` 重建——
+  纪律文案随版本迭代，不被旧存档冻结。
+- 工程取舍：为什么单文件 JSON 而非逐行 JSONL？——messages 是整体列表快照，一次性
+  序列化最简单无损；JSONL 适合 append-only 流式日志（如每轮增量落盘），这里不需要。
+  另用临时文件 + `os.replace` 原子写，写一半崩溃不留半截存档。
+
+## 12. git 集成的副作用确认边界
+
+- `/commit` 是不可逆历史操作，必须过确认门禁（展示生成的 commit message + y/n）。
+- 与 run_command 守卫的边界：`run_command` 是"模型自由拼命令 + 黑名单拦截"，命令文本
+  由模型生成、不可信；`mncc/git.py` 是"固定 git 语义封装"，参数由代码拼装、不暴露给
+  模型拼接，因此不走黑名单，只需处理 git 不在 PATH / 非仓库 / 提交被拒等预期失败。
+- commit message 由 LLM 非流式生成（复用 L2 摘要同款 `complete()`），Conventional Commits
+  风格，展示给用户确认后才真正 `git commit`。
+- 工程取舍：为什么 /diff /commit 做成斜杠命令而不是普通 tool 暴露给模型？——提交是
+  用户授权边界，应由用户显式发起；若交给 agent 在任务循环里自动 commit，就绕过了
+  用户对"何时、以什么粒度提交"的控制。
+
+## 13. CLAUDE.md 上下文分层
+
+- 通用 system prompt（框架纪律）与项目级 `CLAUDE.md`（仓库约束）分层注入，Claude Code
+  同名惯例；项目指令措辞"优先级高于通用纪律，冲突以项目为准"。
+- 关键实现点：拼成**单条** system 消息而非追加第二条——因为 compact/reset 都以
+  `messages[0]` 为唯一 system 守位（`compact` 的 `system = old[:1]`、`/clear` 的
+  `messages[:1]`），追加第二条会被误当普通消息送进摘要、或被 `/clear` 丢弃。
+- 项目指令随 system 守位、**不参与压缩**——仓库约束是长期不变的，不该被压缩成摘要丢失。
+- 工程取舍：CLAUDE.md 只做"注入"，不做热重载/变更监听——加载发生在会话创建时，
+  复杂度可控；真需要感知文件变更属于后续增强。
+
 ---
 
 ## 附：项目演进与代码位置速查
@@ -98,3 +133,6 @@
 | MCP 生命周期 | `mncc/mcp/client.py` | `McpClient.connect/close`、`attach_mcp_tools` |
 | 评测 | `bench/runner.py`、`bench/report.py` | 判分与报告 |
 | 配置 | `mncc/config.py` | `parse_toml_subset`、`_validate_mcp_servers` |
+| 会话持久化 | `mncc/agent/loop.py`、`mncc/cli.py` | `session_to_dict/from_dict`、`save_session/load_session` |
+| git 集成 | `mncc/git.py` | `run_git` / `diff` / `commit` |
+| 项目记忆 | `mncc/cli.py` | `_load_claude_md` / `_make_system_prompt` |

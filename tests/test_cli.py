@@ -97,6 +97,112 @@ def test_context_view_lists_messages(ctx) -> None:
     assert "模型窗口" in buf.getvalue()
 
 
+def test_context_view_shows_measured_tokens(ctx) -> None:
+    """有实测值时 /context 追加"最近请求实测"行（压缩决策以实测为准）。"""
+    repl, buf = ctx
+    repl["session"].add_user("你好")
+    repl["session"].last_prompt_tokens = 420  # 实测 420 / 窗口 500 = 84%
+    assert call(repl, "/context") is True
+    assert "最近请求实测 420 tokens" in buf.getvalue()
+    assert "84.0%" in buf.getvalue()
+
+
+# ---- 会话持久化 /save /resume ----
+
+
+def test_save_and_resume_roundtrip(ctx, tmp_path: Path, monkeypatch) -> None:
+    from mncc import cli
+
+    repl, buf = ctx
+    monkeypatch.setattr(cli, "SESSIONS_DIR", tmp_path)
+    session = repl["session"]
+    session.add_user("你好")
+    session.add_assistant("回复")
+    session.add_usage(Usage(7, 3, 10))
+    session.last_prompt_tokens = 42
+
+    assert call(repl, "/save proj") is True
+    assert "已保存" in buf.getvalue()
+
+    session.reset()
+    assert len(session.messages) == 1  # 仅 system
+
+    buf.truncate(0)
+    buf.seek(0)
+    assert call(repl, "/resume proj") is True
+    assert "已恢复" in buf.getvalue()
+    assert [m["role"] for m in session.messages] == ["system", "user", "assistant"]
+    assert session.total_usage.total_tokens == 10
+    assert session.last_prompt_tokens == 42
+
+
+def test_save_rejects_bad_name(ctx, tmp_path: Path, monkeypatch) -> None:
+    from mncc import cli
+
+    repl, buf = ctx
+    monkeypatch.setattr(cli, "SESSIONS_DIR", tmp_path)
+    assert call(repl, "/save ../evil") is True
+    assert "保存失败" in buf.getvalue()
+
+
+def test_resume_missing_session_hints(ctx, tmp_path: Path, monkeypatch) -> None:
+    from mncc import cli
+
+    repl, buf = ctx
+    monkeypatch.setattr(cli, "SESSIONS_DIR", tmp_path)
+    assert call(repl, "/resume nope") is True
+    assert "恢复失败" in buf.getvalue()
+
+
+# ---- git 集成 /diff /commit ----
+
+
+def test_diff_command_renders_changes(ctx, monkeypatch) -> None:
+    from mncc import cli
+
+    repl, buf = ctx
+    monkeypatch.setattr(cli.gitlib, "diff", lambda: "--- a.py\n+++ b.py\n")
+    assert call(repl, "/diff") is True
+    assert "a.py" in buf.getvalue()
+
+
+def test_diff_command_no_changes(ctx, monkeypatch) -> None:
+    from mncc import cli
+
+    repl, buf = ctx
+    monkeypatch.setattr(cli.gitlib, "diff", lambda: "")
+    assert call(repl, "/diff") is True
+    assert "没有改动" in buf.getvalue()
+
+
+def test_commit_generates_confirms_and_commits(ctx, monkeypatch) -> None:
+    from mncc import cli
+
+    repl, buf = ctx
+    monkeypatch.setattr(cli.gitlib, "diff", lambda: "diff text")
+    committed: dict = {}
+
+    def fake_commit(message: str) -> str:
+        committed["msg"] = message
+        return "已提交成功"
+
+    monkeypatch.setattr(cli.gitlib, "commit", fake_commit)
+    monkeypatch.setattr(repl["renderer"], "confirm", lambda title, body, **k: True)
+    assert call(repl, "/commit") is True
+    assert committed["msg"] == "固定摘要"  # DummyClient.complete 返回的提交信息
+    assert "已提交成功" in buf.getvalue()
+
+
+def test_commit_cancelled_does_not_commit(ctx, monkeypatch) -> None:
+    from mncc import cli
+
+    repl, buf = ctx
+    monkeypatch.setattr(cli.gitlib, "diff", lambda: "diff text")
+    monkeypatch.setattr(repl["renderer"], "confirm", lambda title, body, **k: False)
+    assert call(repl, "/commit") is True
+    assert "已取消" in buf.getvalue()
+
+
 def test_compact_manual_trigger(ctx) -> None:
     """达阈值时 /compact 真正压缩：DummyClient.complete 的固定摘要进历史。"""
     repl, buf = ctx
@@ -443,3 +549,22 @@ def test_main_closes_mcp_clients_on_exit(monkeypatch) -> None:
     monkeypatch.setattr(cli, "OpenAICompatClient", lambda **kwargs: ReplyClient())
     assert main(["-p", "你好"]) == EXIT_OK
     assert holder["client"].closed is True
+
+
+def test_confirm_prompt_names_operation(monkeypatch, string_console) -> None:
+    """回归：y/n 确认的提问行必须点明操作，不能只问"允许执行？"——用户要在
+    提问一行就清楚自己在批准什么（面板在上方容易被忽略或滚出视野）。"""
+    from rich.prompt import Confirm
+
+    console, _buf = string_console
+    captured: dict[str, object] = {}
+
+    def fake_ask(cls, prompt, *, default=False, console=None):
+        captured["prompt"] = prompt
+        return True
+
+    monkeypatch.setattr(Confirm, "ask", classmethod(fake_ask))
+    renderer = Renderer(console=console)
+    assert renderer.confirm("执行命令：python -m pytest", "$ python -m pytest") is True
+    assert "执行命令：python -m pytest" in captured["prompt"]
+    assert "允许" in captured["prompt"]

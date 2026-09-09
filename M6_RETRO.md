@@ -1,4 +1,4 @@
-﻿# M6 复盘：手写 MCP 客户端 + CI + 发布 + INTERVIEW.md + README 补全
+﻿﻿﻿﻿# M6 复盘：手写 MCP 客户端 + CI + 发布 + INTERVIEW.md + README 补全
 
 > 写作日期：2026-09-03。事实来源：`M6_DESIGN.md`（D1–D8）、git 提交链
 > `3d3b42e → 59dd33e → e61248b → 0dbf636 → e6f67a6 → a6ef6bd → b1eed9c → f500dc9`、

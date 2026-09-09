@@ -1,9 +1,12 @@
-"""rich 渲染器：流式 Markdown、用量行、错误面板、工具进度、确认交互。
+"""rich 渲染器：流式输出、用量行、错误面板、工具进度、确认交互。
 
-流式渲染的取舍（面试点）：rich.Live 没有"追加"API，每次刷新都要把累计
-文本整体重排成 Markdown，长文本会明显卡顿，所以增量按 ~100ms 节流；
-Live 用 vertical_overflow="visible"，内容高出屏幕时上半部分流入滚动区、
-底部保持刷新——既实时又不刷屏。
+流式渲染策略（面试点）：纯增量打印——每个 TextDelta 直接 `print(text, end="")`
+落屏，不做整帧重绘。为什么不用 rich.Live：Live 没有"追加"API，每 ~100ms 把
+累计全文整体重排成 Markdown，靠"光标上移 + 清行"原地替换；一旦内容超屏
+（vertical_overflow="visible"）或用户在流式期间滚动/缩放窗口，回退起点的
+几何假设失配、旧帧清不干净，回复会叠影堆叠（Windows conhost 尤甚）。纯增量
+打印没有任何"清除/重画"，对滚动与缩放天然免疫。代价：流式期间不做 Markdown
+实时渲染，回复以纯文本呈现——与主流 Agent CLI 的流式输出一致。
 
 工具进度的"单行覆盖式"（§4.1 不刷屏）：开始时打印不换行的摘要行，结束后
 在同一行续写 ✓/✗，一行即一次工具调用的完整痕迹；异常中断时由 tool_aborted
@@ -12,11 +15,9 @@ Live 用 vertical_overflow="visible"，内容高出屏幕时上半部分流入�
 
 from __future__ import annotations
 
-import time
+from pathlib import Path
 
 from rich.console import Console
-from rich.live import Live
-from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.prompt import Confirm
 from rich.syntax import Syntax
@@ -24,8 +25,10 @@ from rich.table import Table
 
 from ..agent.context import CompactReport, ContextManager, estimate_tokens
 from ..llm.client import Message, Usage
+from .tui import STARTER_TIPS
 
-_REFRESH_INTERVAL = 0.1  # 秒；增量渲染节流
+# 与全屏 TUI（ui.tui.ACCENT）同款品牌橙
+_ACCENT = "#d97757"
 
 
 class Renderer:
@@ -42,61 +45,48 @@ class Renderer:
         # -p 模式把用量与错误打到 stderr，保证 stdout 只有模型回复，方便脚本消费
         self.usage_console = usage_console
         self.error_console = error_console
-        self._live: Live | None = None
-        self._parts: list[str] = []
-        self._last_refresh = 0.0
+        self._streamed_any = False  # 本轮是否已有增量落屏（stream_end 兜底用）
         self._tool_pending = False  # tool_progress 已打印、尚未换行的悬空状态
 
     # ---- 生命周期与流式输出 ----
 
     def banner(self, version: str, model: str, base_url: str) -> None:
+        # 与全屏 TUI 的欢迎框同款：Claude Code 式 ✻ + 圆角框 + 入门提示，无常驻色带
         self.console.print(
             Panel.fit(
-                f"[bold cyan]mncc[/bold cyan] v{version} — 工具模式"
-                "（read / write / edit / list / grep / run）\n"
-                f"[dim]模型 {model} @ {base_url}[/dim]",
-                border_style="cyan",
+                f"[bold {_ACCENT}]✻[/bold {_ACCENT}] [bold]"
+                f"Welcome to mncc v{version}![/bold]\n\n"
+                f"[dim]模型 {model}\n目录 {Path.cwd()}[/dim]",
+                border_style="dim",
             )
         )
+        self.console.print("[dim]  入门提示：[/dim]")
+        for i, tip in enumerate(STARTER_TIPS, 1):
+            self.console.print(f"[dim]  {i}. {tip}[/dim]")
         self.console.print(
-            "[dim]多行输入：Esc+Enter 或 Ctrl+J 换行 · Ctrl+C 中断 · "
-            "/help 查看命令 · /exit 或 Ctrl+D 退出[/dim]\n"
+            "[dim]直接输入任务即可开始 · /help 查看命令 · /exit 或 Ctrl+D 退出[/dim]\n"
         )
 
     def stream_start(self) -> None:
-        self._parts = []
-        self._last_refresh = 0.0
-        self._live = Live(console=self.console, vertical_overflow="visible", refresh_per_second=8)
-        self._live.start()
+        self._streamed_any = False
 
     def stream_delta(self, text: str) -> None:
-        self._parts.append(text)
-        if self._live is None:
-            # 没有 Live（异常路径兜底）：直接打印增量，不丢内容
-            self.console.print(text, end="")
-            return
-        now = time.monotonic()
-        if now - self._last_refresh >= _REFRESH_INTERVAL:
-            self._last_refresh = now
-            self._live.update(Markdown("".join(self._parts)))
+        self._streamed_any = True
+        self.console.print(text, end="")
 
     def stream_end(self, final_text: str) -> None:
-        self._close_live(Markdown(final_text) if final_text else None)
-        if final_text:
-            self.console.print()
+        # 兜底：契约保证 content 由 TextDelta 组成（已增量打印）；极端情况下没有
+        # delta 时把最终文本补打印，避免"空白回复"的假象
+        if final_text and not self._streamed_any:
+            self.console.print(final_text, end="")
+        self.console.print()  # 结束流式正文所在行，避免与后续用量/进度行粘连
 
     def stream_abort(self, partial: str, *, note: str | None = "⚠ 已中断") -> None:
         """流被提前终止（用户打断或出错）。note=None 用于错误路径，避免误报"已中断"。"""
-        self._close_live(Markdown(partial) if partial else None)
+        if partial:
+            self.console.print()  # 半截回复已增量打印，先换行再给状态
         if note:
             self.console.print(f"[yellow]{note}[/yellow]\n")
-
-    def _close_live(self, renderable: object) -> None:
-        if self._live is not None:
-            if renderable is not None:
-                self._live.update(renderable)
-            self._live.stop()
-            self._live = None
 
     # ---- 工具执行进度（-p 模式走 usage_console，保证 stdout 只有模型回复）----
 
@@ -119,13 +109,17 @@ class Renderer:
             self._tool_pending = False
 
     def confirm(self, title: str, body: str, *, lexer: str | None = None) -> bool:
-        """通用操作确认：正文面板 +（可选）语法高亮（edit 用 diff）。默认 No。"""
+        """通用操作确认：正文面板 +（可选）语法高亮（edit 用 diff）。默认 No。
+
+        提问行必须点明操作（title），不能只问"允许执行？"——面板在上方容易被
+        忽略或滚出视野，用户要在 y/n 一行就清楚自己在批准什么。
+        """
         renderable: object = Syntax(body, lexer) if lexer else body
         self.console.print()
         self.console.print(
             Panel(renderable, title=f"[yellow]{title}[/yellow]", border_style="yellow")
         )
-        return Confirm.ask("允许执行？", default=False, console=self.console)
+        return Confirm.ask(f"是否允许「{title}」？", default=False, console=self.console)
 
     # ---- 非流式输出 ----
 
@@ -149,6 +143,10 @@ class Renderer:
         """原样输出纯文本（/help 这类本身就是排好版的内容）。"""
         self.console.print(text)
 
+    def diff(self, text: str) -> None:
+        """渲染 git diff（rich Syntax 语法高亮）。"""
+        self.console.print(Syntax(text, "diff", word_wrap=True))
+
     def compact(self, report: CompactReport) -> None:
         """L2 压缩结果面板（auto 与手动 /compact 共用）。"""
         if report.degraded:
@@ -168,6 +166,7 @@ class Renderer:
         est_tokens: int,
         *,
         context: ContextManager | None = None,
+        real_tokens: int | None = None,
     ) -> None:
         table = Table(title=f"上下文概览（估算 ≈{est_tokens:,} tokens）", border_style="dim")
         table.add_column("#", justify="right", style="dim")
@@ -193,3 +192,9 @@ class Renderer:
             f" ≈{calibrated:,}（{ratio:.1%} 已用）· 压缩阈值 {context.compact_threshold:.0%}"
             f" · 英文密度系数 ≈{context.estimator.divisor:.2f} 字符/token[/dim]\n"
         )
+        if real_tokens is not None and context.model_context_limit:
+            self.console.print(
+                f"[dim]最近请求实测 {real_tokens:,} tokens"
+                f"（{real_tokens / context.model_context_limit:.1%} 已用）——"
+                "压缩决策以实测值为准[/dim]\n"
+            )

@@ -10,6 +10,7 @@ import pytest
 
 from mncc.agent.context import ContextManager
 from mncc.agent.loop import (
+    BUDGET_WARN,
     STATUS_BUDGET_EXCEEDED,
     STATUS_COMPLETED,
     STATUS_ERROR,
@@ -18,6 +19,8 @@ from mncc.agent.loop import (
     Session,
     compact_session,
     run_agent_loop,
+    session_from_dict,
+    session_to_dict,
 )
 from mncc.llm.client import (
     CompletionResult,
@@ -597,3 +600,110 @@ def test_compact_session_manual_path(string_console) -> None:
     small.add_assistant("短")
     assert compact_session(small, cm, client, renderer) is False
     assert len(small.messages) == 3  # 未发生任何修改
+
+
+# ---- 预算 warn 策略（REPL，模仿 Claude Code：任务不因累计消耗中止）----
+
+
+def test_budget_warn_continues_after_exceeding(string_console) -> None:
+    """warn 模式：超预算只警告一次并继续，任务正常完成（Claude Code 行为）。"""
+    renderer, buf = make_renderer(string_console)
+    registry = ToolRegistry()
+    echo = EchoTool()
+    registry.register(echo)
+    session = Session("sys")
+    session.add_user("go")
+    client = ScriptedClient(
+        [
+            [
+                ResponseCompleted(
+                    content="",
+                    usage=Usage(150, 100, 250),
+                    tool_calls=[ToolCall("c1", "echo", '{"text": "x"}')],
+                )
+            ],
+            [
+                ResponseCompleted(
+                    content="",
+                    usage=Usage(150, 100, 250),
+                    tool_calls=[ToolCall("c2", "echo", '{"text": "y"}')],
+                )
+            ],
+            [ResponseCompleted("warn 模式下照常完成")],
+        ]
+    )
+
+    result = run_agent_loop(
+        client, renderer, session, registry, token_budget=200, budget_policy=BUDGET_WARN
+    )
+
+    assert result.status == STATUS_COMPLETED
+    assert len(client.calls) == 3  # 超预算后仍继续发起模型调用
+    assert echo.ran == ["x", "y"]
+    assert buf.getvalue().count("已超过任务 token 预算") == 1  # 只警告一次，不逐轮刷屏
+    assert "任务继续执行" in buf.getvalue()
+
+
+def test_session_records_last_prompt_tokens(string_console) -> None:
+    """每轮 usage.prompt_tokens 写入 session.last_prompt_tokens（>0 才记录）。"""
+    renderer, _buf = make_renderer(string_console)
+    session = Session("sys")
+    session.add_user("你好")
+    client = ScriptedClient([[ResponseCompleted("ok", usage=Usage(500, 5, 505))]])
+
+    assert session.last_prompt_tokens is None  # 初始无实测值
+    run_agent_loop(client, renderer, session)
+
+    assert session.last_prompt_tokens == 500
+
+
+def test_real_prompt_tokens_drives_compact_and_resets(string_console) -> None:
+    """压缩判据真实值优先：估算远低于阈值但实测超阈 → 仍触发；压缩后
+    last_prompt_tokens 重置为压缩后历史的估算，防旧值重复触发。"""
+    cm = ContextManager(model_context_limit=1000, compact_threshold=0.8, summary_max_tokens=50)
+    renderer, _buf = make_renderer(string_console)
+    # 小历史：估算约 30 tokens，远低于阈值 800（估算路径不会触发压缩）
+    session = Session("sys")
+    session.add_user("q1")
+    session.add_assistant_tool_calls("", [ToolCall("t1", "big_echo", '{"size": 100}')])
+    session.add_tool_message("t1", "x" * 100)
+    session.add_user("q2")
+    session.add_assistant("a2")
+    session.add_user("q3")
+    session.add_assistant("a3")
+    session.last_prompt_tokens = 900  # 上一轮实测 900 ≥ 阈值 800
+
+    client = ScriptedClient([])  # 不会被 stream：只触发 complete()（摘要）
+    assert compact_session(session, cm, client, renderer) is True
+    assert session.messages[1]["content"] == "对话摘要"
+    # 压缩后实测值被重置为压缩后历史的估算（远小于 900）
+    assert session.last_prompt_tokens is not None
+    assert session.last_prompt_tokens < 900
+
+
+# ---- 会话持久化：Session 无损序列化往返 ----
+
+
+def test_session_roundtrip_preserves_tool_calls_and_tool_messages() -> None:
+    """session_to_dict → session_from_dict 无损往返（含 tool_calls/tool 结构）。"""
+    session = Session("sys")
+    session.add_user("任务")
+    session.add_assistant_tool_calls("", [ToolCall("c1", "echo", '{"text": "hi"}')])
+    session.add_tool_message("c1", "echo: hi")
+    session.total_usage = Usage(10, 5, 15)
+    session.last_prompt_tokens = 123
+
+    restored = session_from_dict(session_to_dict(session))
+
+    assert restored.messages == session.messages
+    assert restored.total_usage == Usage(10, 5, 15)
+    assert restored.last_prompt_tokens == 123
+
+
+def test_session_roundtrip_preserves_none_last_prompt_tokens() -> None:
+    """last_prompt_tokens 为 None（首轮/端点不回 usage）往返后仍为 None。"""
+    session = Session("sys")
+    session.add_user("你好")
+    restored = session_from_dict(session_to_dict(session))
+    assert restored.last_prompt_tokens is None
+    assert restored.messages == session.messages

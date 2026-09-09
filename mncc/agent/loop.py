@@ -36,6 +36,11 @@ STATUS_BUDGET_EXCEEDED = "budget_exceeded"
 STATUS_INTERRUPTED = "interrupted"
 STATUS_ERROR = "error"
 
+# 预算超限策略：abort = 硬中止（-p/评测的成本护栏）；warn = 警告一次后继续
+# （REPL 用，模仿 Claude Code：任务不因累计 token 消耗而死掉）
+BUDGET_ABORT = "abort"
+BUDGET_WARN = "warn"
+
 DEFAULT_MAX_TURNS = 25
 DEFAULT_TOKEN_BUDGET = 200_000
 
@@ -49,6 +54,9 @@ class Session:
     def __init__(self, system_prompt: str = "") -> None:
         self.messages: list[Message] = []
         self.total_usage = Usage()
+        # 最近一轮请求的实测上下文大小（API usage.prompt_tokens）：压缩触发
+        # 与状态栏百分比的首选数据源；None = 尚无真实数据（首轮/端点不回 usage）
+        self.last_prompt_tokens: int | None = None
         if system_prompt:
             self.messages.append({"role": "system", "content": system_prompt})
 
@@ -103,6 +111,44 @@ class Session:
         return total
 
 
+def session_to_dict(session: Session) -> dict[str, Any]:
+    """把会话状态无损导出为可 JSON 化的 dict。
+
+    messages 是普通 dict/list（OpenAI 消息结构，含 assistant 的 tool_calls 与
+    role=tool 的 tool_call_id），可直接 json.dumps，无需自定义编解码；
+    total_usage 拆成三个 token 字段；last_prompt_tokens 可能为 None。
+    system 消息随存档保存，但 resume 时由调用方用当前 SYSTEM_PROMPT 覆盖，
+    保证纪律文案随版本演进、不被旧存档冻结。
+    """
+    return {
+        "messages": [dict(m) for m in session.messages],
+        "total_usage": {
+            "prompt_tokens": session.total_usage.prompt_tokens,
+            "completion_tokens": session.total_usage.completion_tokens,
+            "total_tokens": session.total_usage.total_tokens,
+        },
+        "last_prompt_tokens": session.last_prompt_tokens,
+    }
+
+
+def session_from_dict(data: dict[str, Any]) -> Session:
+    """从 session_to_dict 的输出重建 Session（system 消息由调用方注入）。
+
+    关键契约：resume 后 messages 结构必须原样合法（tool_calls/tool 消息配对
+    不丢），这样重建的 Session 能直接续跑 agent 循环而不被服务端拒请求。
+    """
+    session = Session()
+    session.messages = [dict(m) for m in data.get("messages") or []]
+    usage = data.get("total_usage") or {}
+    session.total_usage = Usage(
+        prompt_tokens=int(usage.get("prompt_tokens") or 0),
+        completion_tokens=int(usage.get("completion_tokens") or 0),
+        total_tokens=int(usage.get("total_tokens") or 0),
+    )
+    session.last_prompt_tokens = data.get("last_prompt_tokens")
+    return session
+
+
 @dataclass
 class LoopResult:
     """一次任务的终态。turns/usage/elapsed 从 M2 就定型：M5 bench 要记录
@@ -140,11 +186,16 @@ def compact_session(
 
     为什么 auto 与手动共用一份实现：两者只差"谁发起"，动作完全相同，
     避免两处漂移。auto 路径调用时未达阈值直接返回 False、无任何输出。
+    触发判据真实值优先（session.last_prompt_tokens）：本地估算可能偏差
+    一个数量级，实测值才反映真实窗口压力。
     """
-    if not context.should_compact(session.messages):
+    if not context.should_compact(session.messages, session.last_prompt_tokens):
         return False
     session.messages, report = context.compact(session.messages, client)
     renderer.compact(report)
+    # 压缩后重置实测值：压缩前的大上下文真实值（如 210k）会让下一轮
+    # 重复触发压缩；先回退为压缩后历史的估算占位，下一轮真实响应自然覆盖
+    session.last_prompt_tokens = context.estimate_messages(session.messages)
     return True
 
 
@@ -159,12 +210,18 @@ def run_agent_loop(
     confirm: ConfirmFn | None = None,
     yolo: bool = False,
     context: ContextManager | None = None,
+    budget_policy: str = BUDGET_ABORT,
 ) -> LoopResult:
     """执行一个完整任务（可能含多轮模型调用与工具执行），返回终态。
 
     预期内的失败（LLMError、确认拒绝）都不向上抛——抛了 REPL 就崩（§4.2）；
     一律转成 LoopResult.status，由调用方决定展示与退出码。renderer 用 Any
     是为了避免 agent -> ui -> agent 的循环导入（渲染器在本模块只被鸭子类型使用）。
+
+    budget_policy：预算超限时的行为。"abort"（默认，-p/评测管线用）硬中止
+    并返回 STATUS_BUDGET_EXCEEDED——bench 靠退出码判分，这是成本护栏；
+    "warn"（REPL 用，模仿 Claude Code）只警告一次后继续执行——任务不因
+    累计 token 消耗而死掉，上下文压力交给 auto-compact 解决。
     """
     if context is None:
         # 自动档（与配置默认值一致）：现有测试不带 context 参数也能跑且不触发压缩
@@ -174,6 +231,7 @@ def run_agent_loop(
     start = time.monotonic()
     turns = 0
     last_text = ""
+    budget_warned = False  # warn 模式下本任务只警告一次，不逐轮刷屏
     schemas = registry.openai_schemas() if registry and registry.names() else None
     confirm_fn: ConfirmFn = confirm or (lambda _tool, _args: False)
 
@@ -190,11 +248,24 @@ def run_agent_loop(
     while True:
         # 预算/轮数守卫放在每轮模型调用之前：超限就不再发起请求
         if session.total_usage.total_tokens > token_budget:
-            renderer.hint(
-                f"已达任务 token 预算上限（{token_budget:,}），任务中止"
-                f"（实际用量 {session.total_usage.total_tokens:,}）"
-            )
-            return finish(STATUS_BUDGET_EXCEEDED)
+            if budget_policy == BUDGET_WARN:
+                # Claude Code 行为：任务不因累计消耗中止（对齐"接近额度时
+                # 提醒但不停机"）。每条 REPL 消息对应一次 run_agent_loop 调用，
+                # 每次调用警告一次的频率与 Claude Code 的额度提醒节奏一致
+                if not budget_warned:
+                    renderer.hint(
+                        f"⚠ 已超过任务 token 预算（{token_budget:,}，"
+                        f"实际用量 {session.total_usage.total_tokens:,}）。"
+                        "任务继续执行；预算仅作成本提醒，"
+                        "可用 /compact 压缩上下文或 /clear 重置会话"
+                    )
+                    budget_warned = True
+            else:
+                renderer.hint(
+                    f"已达任务 token 预算上限（{token_budget:,}），任务中止"
+                    f"（实际用量 {session.total_usage.total_tokens:,}）"
+                )
+                return finish(STATUS_BUDGET_EXCEEDED)
         if turns >= max_turns:
             renderer.hint(
                 f"已达最大轮数（{max_turns}），任务中止；可继续对话引导，或 /clear 后重试"
@@ -240,6 +311,10 @@ def run_agent_loop(
         content = completed.content
         if completed.usage is not None:
             session.add_usage(completed.usage)
+            # 实测上下文大小：压缩触发与状态栏百分比的首选数据源。
+            # 仅在 >0 时记录：部分异常端点会回 0，不能让 0 污染实测值
+            if completed.usage.prompt_tokens > 0:
+                session.last_prompt_tokens = completed.usage.prompt_tokens
             # D1 在线校准：ratio = 真实 prompt tokens / 本地估算（本轮 stream 前快照）
             context.estimator.observe(prompt_est, completed.usage.prompt_tokens)
         renderer.stream_end(content)

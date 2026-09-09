@@ -142,7 +142,20 @@ class ContextManager:
         # 取整避免浮点边界：恰在 80% 时应触发（>= 语义）
         return int(self.model_context_limit * self.compact_threshold)
 
-    def should_compact(self, messages: list[Message]) -> bool:
+    def should_compact(
+        self, messages: list[Message], real_prompt_tokens: int | None = None
+    ) -> bool:
+        """是否应触发 L2 压缩。
+
+        real_prompt_tokens 优先：最近一轮 API 返回的真实 prompt_tokens 就是
+        当前上下文的实测大小（Claude Code 的压缩决策同样基于真实数据），
+        比任何本地估算都准——本地估算曾偏差 10 倍（估算 20k vs 实际 210k）
+        导致压缩从未触发。仅在无真实数据（首轮/端点不回 usage）时回退校准
+        估算。上一轮真实值 + 阈值预留的缓冲天然覆盖"本轮比上轮略大"的
+        时序误差，无需预测。
+        """
+        if real_prompt_tokens is not None and real_prompt_tokens > 0:
+            return real_prompt_tokens >= self._threshold_tokens()
         return self.estimate_messages(messages) >= self._threshold_tokens()
 
     # ---- L1（D6）----

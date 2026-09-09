@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -21,20 +23,24 @@ from prompt_toolkit.key_binding import KeyBindings
 from rich.console import Console
 
 from . import __version__
+from . import git as gitlib
 from .agent.context import ContextManager
 from .agent.loop import (
+    BUDGET_WARN,
     STATUS_COMPLETED,
     STATUS_INTERRUPTED,
     LoopResult,
     Session,
     compact_session,
     run_agent_loop,
+    session_from_dict,
+    session_to_dict,
 )
 from .config import GLOBAL_CONFIG_PATH, Config, ConfigError, load_config, resolve_api_key
-from .llm.client import LLMClient
+from .llm.client import LLMClient, LLMError
 from .llm.openai_compat import OpenAICompatClient
 from .mcp import McpClient, McpServerConfig, attach_mcp_tools
-from .prompts.system import SYSTEM_PROMPT
+from .prompts.system import COMMIT_PROMPT, SYSTEM_PROMPT
 from .safety import CommandGuard, PathGuard
 from .tools import (
     ConfirmFn,
@@ -49,8 +55,14 @@ from .tools import (
     WriteFileTool,
 )
 from .ui.render import Renderer
+from .ui.tui import SlashCompleter, TuiRepl, can_use_fullscreen
 
 HISTORY_PATH = Path.home() / ".mncc" / "history"
+SESSIONS_DIR = Path.home() / ".mncc" / "sessions"
+CLAUDE_MD_NAME = "CLAUDE.md"
+
+# 会话存档名：限字母/数字/下划线/连字符/点，拒绝路径分隔符与 ..（防穿越）
+_SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -62,6 +74,10 @@ SLASH_USAGE = """\
 /model       查看当前模型；/model <名称> 切换（仅本次会话生效）
 /context     查看上下文消息与 token 估算
 /compact     手动压缩上下文（生成摘要、保留最近两轮）
+/save <名称>  保存当前会话（缺省名 default）
+/resume <名称> 恢复会话（缺省名 default）
+/diff        查看工作区改动
+/commit      基于改动生成提交信息并提交（需确认）
 /exit        退出（等价 Ctrl+D）"""
 
 
@@ -130,8 +146,8 @@ def _connect_mcp(registry: ToolRegistry, servers: tuple[dict[str, object], ...])
     return attach_mcp_tools(registry, cfgs)
 
 
-def build_prompt_session() -> PromptSession[str] | _FallbackPrompt:
-    """输入行：跨会话历史（上箭头）+ 多行输入（§4.1）。
+def build_prompt_session(completer: object | None = None) -> PromptSession[str] | _FallbackPrompt:
+    """输入行：跨会话历史（上箭头）+ 多行输入（§4.1）+ 可选斜杠命令补全。
 
     多行方案：保持 Enter=发送的单行习惯，另绑定 Esc+Enter / Ctrl+J 插入换行。
     不用 multiline=True（Enter 变换行、Meta+Enter 才发送），因为那会破坏
@@ -152,7 +168,11 @@ def build_prompt_session() -> PromptSession[str] | _FallbackPrompt:
                 buffer.insert_text("\n")
 
         HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-        return PromptSession[str](history=FileHistory(str(HISTORY_PATH)), key_bindings=bindings)
+        return PromptSession[str](
+            history=FileHistory(str(HISTORY_PATH)),
+            key_bindings=bindings,
+            completer=completer,
+        )
     except Exception:
         return _FallbackPrompt()
 
@@ -163,6 +183,77 @@ class _FallbackPrompt:
     def prompt(self, text: str, **_kwargs: object) -> str:
         # **_kwargs 吞掉 bottom_toolbar 等增强参数，保持与 PromptSession.prompt 同签名
         return input(text)
+
+
+def _session_path(name: str) -> Path:
+    """会话存档路径。名字限 [A-Za-z0-9._-]+，防路径穿越。"""
+    if not _SESSION_NAME_RE.fullmatch(name):
+        raise ValueError(f"会话名只能包含字母/数字/下划线/连字符/点：{name!r}")
+    return SESSIONS_DIR / f"{name}.json"
+
+
+def save_session(session: Session, name: str) -> Path:
+    """把当前会话原子写入 ~/.mncc/sessions/<name>.json。"""
+    path = _session_path(name)
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    data = session_to_dict(session)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)  # 原子替换：写一半崩溃也不留半截存档
+    return path
+
+
+def load_session(name: str, system_prompt: str) -> Session:
+    """读存档并重建 Session；system 消息用当前 SYSTEM_PROMPT 覆盖。"""
+    path = _session_path(name)
+    if not path.is_file():
+        raise ValueError(f"会话 {name!r} 不存在（{path}）")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise ValueError(f"会话存档损坏或无法读取：{exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("会话存档格式错误（顶层不是对象）")
+    session = session_from_dict(data)
+    # system 消息不随存档覆盖：身份与纪律文案随版本演进，不被旧存档冻结
+    session.messages = [
+        {"role": "system", "content": system_prompt}
+    ] + [m for m in session.messages if m.get("role") != "system"]
+    return session
+
+
+def _hint_pending_changes(renderer: Renderer) -> None:
+    """任务结束后检测未提交改动，提示可用 /diff /commit（仅提示，不自动调模型）。"""
+    if gitlib.has_changes():
+        renderer.hint("检测到未提交的改动，可用 /diff 查看、/commit 提交")
+
+
+def _load_claude_md() -> str:
+    """读取项目根 CLAUDE.md 内容；不存在/为空/读失败返回空串（静默跳过）。"""
+    path = Path.cwd() / CLAUDE_MD_NAME
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _make_system_prompt() -> str:
+    """SYSTEM_PROMPT 与项目 CLAUDE.md（若存在）拼为单条 system 消息。
+
+    为什么拼进单条而非追加第二条 system：现有 compact/reset 都以 messages[0]
+    为唯一 system 消息守位（compact 里 `system = old[:1]`、reset 里
+    `messages[:1]`），追加第二条会被误当普通消息送进摘要或被 /clear 丢弃。
+    拼成一条后，"项目指令不丢失"由既有 system 守位逻辑天然保证。
+    """
+    claude_md = _load_claude_md()
+    if not claude_md:
+        return SYSTEM_PROMPT
+    return (
+        SYSTEM_PROMPT
+        + "\n\n## 项目特定指令（来自项目根 CLAUDE.md）\n"
+        + "以下指令由项目维护者提供，优先级高于上述通用纪律，如有冲突以本项目指令为准：\n\n"
+        + claude_md
+    )
 
 
 def handle_slash(
@@ -182,6 +273,61 @@ def handle_slash(
     elif cmd == "/clear":
         session.reset()
         renderer.hint("已清空对话历史")
+    elif cmd == "/save":
+        name = arg or "default"
+        try:
+            path = save_session(session, name)
+            renderer.hint(f"会话已保存为 {name}（{path}）")
+        except (ValueError, OSError) as exc:
+            renderer.hint(f"保存失败：{exc}")
+    elif cmd == "/resume":
+        name = arg or "default"
+        try:
+            restored = load_session(name, _make_system_prompt())
+            session.messages = restored.messages
+            session.total_usage = restored.total_usage
+            session.last_prompt_tokens = restored.last_prompt_tokens
+            renderer.hint(f"已恢复会话 {name}（{len(session.messages)} 条消息）")
+        except (ValueError, OSError) as exc:
+            renderer.hint(f"恢复失败：{exc}")
+    elif cmd == "/diff":
+        try:
+            d = gitlib.diff()
+        except gitlib.GitError as exc:
+            renderer.hint(str(exc))
+        else:
+            if d.strip():
+                renderer.diff(d)
+            else:
+                renderer.hint("工作区没有改动")
+    elif cmd == "/commit":
+        try:
+            d = gitlib.diff()
+        except gitlib.GitError as exc:
+            renderer.hint(str(exc))
+            return True
+        if not d.strip():
+            renderer.hint("工作区没有可提交的改动")
+            return True
+        try:
+            result = client.complete(
+                [{"role": "system", "content": COMMIT_PROMPT}, {"role": "user", "content": d}]
+            )
+        except LLMError as exc:
+            renderer.hint(f"生成提交信息失败：{exc}")
+            return True
+        message = result.content.strip()
+        if not message:
+            renderer.hint("模型未生成提交信息")
+            return True
+        if renderer.confirm("git commit", message):
+            try:
+                out = gitlib.commit(message)
+                renderer.hint(out or "已提交")
+            except gitlib.GitError as exc:
+                renderer.hint(str(exc))
+        else:
+            renderer.hint("已取消提交")
     elif cmd == "/exit":
         return False
     elif cmd == "/model":
@@ -194,7 +340,12 @@ def handle_slash(
                 f"切换：/model <模型名>；持久化请写入 {GLOBAL_CONFIG_PATH}"
             )
     elif cmd == "/context":
-        renderer.context_view(session.messages, session.tokens_estimate(), context=context)
+        renderer.context_view(
+            session.messages,
+            session.tokens_estimate(),
+            context=context,
+            real_tokens=session.last_prompt_tokens,
+        )
     elif cmd == "/compact":
         if not compact_session(session, context, client, renderer):
             renderer.hint("当前上下文未达到压缩阈值，无需压缩")
@@ -239,11 +390,44 @@ def _print_mode_confirm(tool: Tool, args: dict) -> bool:
 
 
 def run_repl(config: Config, client: LLMClient, registry: ToolRegistry, *, yolo: bool) -> int:
+    """交互 REPL 入口：全屏 TUI（Claude Code 风格）为主，不支持时降级行式 REPL。
+
+    两条路径共用同一份 Session / ContextManager / 工具注册表与斜杠命令，只差
+    渲染与输入载体——与 -p 模式的"架构分叉"同构（§10 INTERVIEW.md）。
+    """
+    session = Session(_make_system_prompt())
+    context = _make_context(config)
+    if can_use_fullscreen():
+        return TuiRepl(
+            client,
+            registry,
+            session,
+            context,
+            max_turns=config.max_turns,
+            token_budget=config.token_budget,
+            yolo=yolo,
+            handle_slash=handle_slash,
+        ).run()
+    return _run_line_repl(config, client, registry, session, context, yolo=yolo)
+
+
+def _run_line_repl(
+    config: Config,
+    client: LLMClient,
+    registry: ToolRegistry,
+    session: Session,
+    context: ContextManager,
+    *,
+    yolo: bool,
+) -> int:
+    """降级路径：Git Bash(mintty)/管道等不支持全屏 TUI 时的行式 REPL。
+
+    与原 REPL 行为一致，提示符改为 Claude-Code 风格的 `>`，并注入斜杠命令
+    Tab 补全；多行输入、底部状态栏、斜杠命令、确认策略均不变。
+    """
     renderer = Renderer()
     renderer.banner(__version__, client.model, config.base_url)
-    session = Session(SYSTEM_PROMPT)
-    context = _make_context(config)
-    prompt_session = build_prompt_session()
+    prompt_session = build_prompt_session(completer=SlashCompleter())
     if isinstance(prompt_session, _FallbackPrompt):
         renderer.hint(
             "当前终端不支持高级输入（历史/多行），已用简易模式；"
@@ -251,15 +435,25 @@ def run_repl(config: Config, client: LLMClient, registry: ToolRegistry, *, yolo:
         )
 
     def toolbar() -> HTML:
-        # 状态栏常驻：让"上下文在长大"这件事可见，为 M4 的压缩做心理铺垫
+        # 状态栏常驻（Claude Code 式）：上下文占用优先用最近请求的实测
+        # prompt_tokens——估算曾偏差 10 倍，实测才反映真实窗口压力；
+        # 无实测值（首轮/端点不回 usage）时回退估算并标注 ≈
+        real = session.last_prompt_tokens
+        if real is not None:
+            used, token_text = real, f"{real:,} tokens"
+        else:
+            used = session.tokens_estimate()
+            token_text = f"≈{used:,} tokens"
+        limit = context.model_context_limit
+        pct = f" · 上下文 {used / limit:.0%}" if limit else ""
         return HTML(
             f"<style fg='#7f7f7f'> {client.model} · 消息 {len(session.messages)}"
-            f" · ≈{session.tokens_estimate():,} tokens · Esc+Enter 换行 · /help</style>"
+            f" · {token_text}{pct} · Esc+Enter 换行 · /help</style>"
         )
 
     while True:
         try:
-            line = prompt_session.prompt("mncc> ", bottom_toolbar=toolbar)
+            line = prompt_session.prompt("> ", bottom_toolbar=toolbar)
         except KeyboardInterrupt:
             # §4.1：Ctrl+C 中断当前任务但不退出 REPL
             renderer.hint("已取消本次输入（Ctrl+C 不退出；/exit 或 Ctrl+D 退出）")
@@ -290,7 +484,9 @@ def run_repl(config: Config, client: LLMClient, registry: ToolRegistry, *, yolo:
             confirm=_repl_confirm(renderer),
             yolo=yolo,
             context=context,
+            budget_policy=BUDGET_WARN,
         )
+        _hint_pending_changes(renderer)
 
     renderer.hint("再见！")
     return EXIT_OK
@@ -308,7 +504,7 @@ def run_print_mode(
     """mncc -p：一次性执行。stdout 只有模型回复，进度与错误走 stderr（§4.1）。"""
     stderr_console = Console(stderr=True)
     renderer = Renderer(usage_console=stderr_console, error_console=stderr_console)
-    session = Session(SYSTEM_PROMPT)
+    session = Session(_make_system_prompt())
     session.add_user(task)
     context = _make_context(config)
 

@@ -72,6 +72,28 @@ def test_should_compact_boundary() -> None:
     assert cm.should_compact(below_79) is False
 
 
+# ---- 真实 prompt_tokens 优先（压缩决策实测化）----
+
+
+def test_should_compact_prefers_real_prompt_tokens() -> None:
+    """真实值优先：本地估算远低于阈值（历史事故：估算 20k vs 实际 210k，
+    压缩从未触发），实测值已达阈值 → 必须触发。"""
+    cm = _cm()  # 阈值 80
+    tiny = [{"role": "system", "content": "a" * 4}]  # 估算仅 1 token
+    assert cm.should_compact(tiny, real_prompt_tokens=80) is True
+    assert cm.should_compact(tiny, real_prompt_tokens=79) is False
+
+
+def test_should_compact_real_zero_or_none_falls_back_to_estimate() -> None:
+    """0（异常端点返回）与 None（尚无实测）都视为无真实数据，回退估算路径。"""
+    cm = _cm()  # 阈值 80
+    at_80 = [{"role": "system", "content": "a" * 320}]
+    below_79 = [{"role": "system", "content": "a" * 316}]
+    assert cm.should_compact(at_80, real_prompt_tokens=0) is True
+    assert cm.should_compact(below_79, real_prompt_tokens=0) is False
+    assert cm.should_compact(at_80, real_prompt_tokens=None) is True
+
+
 def test_estimate_messages_counts_tool_arguments() -> None:
     assert (
         _cm().estimate_messages(

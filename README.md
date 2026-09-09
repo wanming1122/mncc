@@ -46,6 +46,10 @@ summary_max_tokens = 500        # 摘要输出 token 上限
 ```
 
 环境变量 `MNCC_BASE_URL` / `MNCC_MODEL` 可临时覆盖；命令行 `--model` 优先级最高。
+`token_budget` 语义（对齐 Claude Code）：REPL 交互模式下超预算只警告一次并继续——
+任务不因累计 token 消耗中止，上下文压力由 auto-compact 解决（触发判据用每轮
+`usage.prompt_tokens` 实测值，状态栏同步显示"上下文 xx%"）；`-p` 非交互模式
+（评测管线）超预算硬中止（退出码 1，bench 成本护栏）。
 `mcp_servers` 校验：`name` 限 `[a-z0-9_-]+`（防命名空间注入）、`command` 非空、`args` 为字符串数组；
 连接失败的 server 只在 stderr 警告并跳过，不拖垮主流程。
 
@@ -59,7 +63,7 @@ mncc -p "写点东西" --yolo  # 跳过写入确认（评测管线 / 脚本化�
 
 评测记账：`mncc -p "任务" --yolo --stats-json out.json` 成功结束时把 轮数/token/耗时 落盘（bench runner 用它记录每任务开销）。
 
-REPL 内：`/help` `/clear` `/model` `/context` `/compact` `/exit`；Ctrl+C 中断当前任务但不退出。
+REPL 内：`/help` `/clear` `/model` `/context` `/compact` `/save` `/resume` `/diff` `/commit` `/exit`；Ctrl+C 中断当前任务但不退出。
 
 **工具集（M2）**：
 - `read_file(path, offset?, limit?)`：带行号，最多 2000 行，超出提示分页
@@ -134,14 +138,19 @@ flowchart TD
     CLI[cli.py 入口/REPL/-p] --> REG[ToolRegistry 工具注册表]
     CLI --> CFG[config.py 配置]
     CLI --> LOOP[agent/loop.py AgentLoop]
+    CLI --> GIT[git.py diff/commit]
+    CLI --> SESS[会话存储 sessions/*.json]
     LOOP --> LLM[llm/openai_compat.py 流式协议]
     LOOP --> REG
     LOOP --> CTX[agent/context.py 两级压缩]
+    LOOP --> SESS
     REG --> LOCAL[本地工具: files/command/search]
     REG --> MCP[MCP 客户端<br/>mcp/protocol.py 帧编解码<br/>mcp/client.py 生命周期<br/>mcp/echo_server.py 验收]
     MCP --> SRV[远端 MCP server 子进程]
     SAFE[safety.py 路径/命令守卫] --> LOCAL
     CFG --> MCP
+    CFG --> MD[CLAUDE.md 项目指令]
+    MD --> LOOP
 ```
 
 模块清单（M6 新增 `mcp/`）：
@@ -150,6 +159,7 @@ flowchart TD
 mncc/
   cli.py              # 入口：argparse（-p/--yolo）、REPL 主循环、斜杠命令、确认策略
   config.py           # 配置加载（默认 → 全局 → 项目 → 环境变量 → 命令行）
+  git.py              # git 集成：diff / commit（标准库 subprocess，UTF-8）
   llm/client.py       # LLMClient 抽象（stream + complete）+ Event 流 + 统一异常
   llm/openai_compat.py  # OpenAI 兼容协议实现，流式 tool_calls 分片聚合
   agent/loop.py       # AgentLoop：多轮工具循环 + 轮次/预算控制 + 中断消息结构保护
@@ -160,7 +170,7 @@ mncc/
   mcp/protocol.py     # MCP 帧编解码（Content-Length framing，手写，零 SDK）
   mcp/client.py       # McpClient（子进程生命周期）/ McpTool / attach_mcp_tools
   mcp/echo_server.py  # 验收/测试用最小 MCP server（纯标准库）
-  ui/render.py        # rich 渲染器：流式 Markdown、工具进度行、压缩面板
+  ui/render.py        # rich 渲染器：流式纯文本输出、工具进度行、压缩面板
   prompts/system.py   # system prompt 文案 + 摘要生成专用 SUMMARY_PROMPT
 bench/
   runner.py           # 20 任务跑分：临时目录隔离、评分、results 落盘、汇总（real/mock 双模式）
@@ -181,6 +191,9 @@ tests/                # 单元测试 306 项，LLM 一律 mock，MCP 用自写/e
   `--yolo` 可跳过（评测/脚本用）。
 - **生命周期用 finally**（M6 D4/D5）：REPL 与 `-p` 统一退出点关闭全部 client
   （shutdown → terminate → wait），避免僵尸子进程。
+- **项目指令分层**（CLAUDE.md）：通用工作纪律（system prompt）与项目级 `CLAUDE.md`
+  分层注入，拼成单条 system 消息随 system 守位、不参与压缩——项目约束长期不变，
+  不该被压缩成摘要丢失。
 - **局限（诚实声明）**：MCP 只实现 2024-11-05 最小子集（initialize/list/call/shutdown），
   未覆盖采样/日志/资源等扩展协议；远端工具参数不做本地二次校验（信任 server 的
   inputSchema）；测试覆盖以 echo server 与 stub 子进程为主，真实 filesystem server
