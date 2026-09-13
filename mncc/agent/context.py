@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from ..llm.client import LLMClient, LLMError, Message
@@ -44,17 +45,29 @@ _DEFAULT_DIVISOR = 4.0
 _EMA_WEIGHT = 0.8
 
 
-def estimate_tokens(text: str) -> int:
-    """混合启发式估算 token 数（§4.5）。中文 1 字 ≈ 1 token，英文 4 字符 ≈ 1 token。
+def iter_message_texts(messages: list[Message]) -> Iterator[str]:
+    """逐条产出参与 token 估算的文本片段（content 与 tool_calls 的 arguments）。
 
-    模块级函数保持未校准静态口径：UI 状态栏、/context 展示用，口径稳定可预期。
+    Session.tokens_estimate 与 ContextManager.estimate_messages 共用的遍历骨架，
+    两者的差别只在估算口径（静态 vs 在线校准）。
+    """
+    for m in messages:
+        yield str(m.get("content") or "")
+        for tc in m.get("tool_calls") or []:
+            yield str(tc.get("function", {}).get("arguments") or "")
+
+
+def estimate_tokens(text: str, *, divisor: float = 4.0) -> int:
+    """混合启发式估算 token 数（§4.5）。中文 1 字 ≈ 1 token，英文按 1/divisor 折算。
+
+    默认 divisor=4 即未校准静态口径：UI 状态栏、/context 展示用，稳定可预期；
     压缩决策用 ContextManager 内部校准后的估算——展示要稳定、决策要准确。
     """
     if not text:
         return 0
     cjk = len(_CJK_RE.findall(text))
     rest = len(text) - cjk
-    return cjk + math.ceil(rest / 4)
+    return cjk + math.ceil(rest / divisor)
 
 
 def _cut_middle(text: str) -> str:
@@ -75,11 +88,8 @@ class TokenEstimator:
         self._divisor = _DEFAULT_DIVISOR
 
     def estimate(self, text: str) -> int:
-        if not text:
-            return 0
-        cjk = len(_CJK_RE.findall(text))
-        rest = len(text) - cjk
-        return cjk + math.ceil(rest / self._divisor)
+        """同 estimate_tokens 口径，divisor 随在线校准演化。"""
+        return estimate_tokens(text, divisor=self._divisor)
 
     def observe(self, estimated: int, actual: int) -> None:
         """一次配对观测：本地估算的 prompt tokens vs API 返回的真实 prompt_tokens。
@@ -131,12 +141,7 @@ class ContextManager:
         为什么压缩决策用校准后的数：决策需要"离真实窗口还有多远"，力求准；
         展示用未校准静态估计，口径稳定可预期。
         """
-        total = 0
-        for m in messages:
-            total += self.estimator.estimate(str(m.get("content") or ""))
-            for tc in m.get("tool_calls") or []:
-                total += self.estimator.estimate(str(tc.get("function", {}).get("arguments") or ""))
-        return total
+        return sum(self.estimator.estimate(text) for text in iter_message_texts(messages))
 
     def _threshold_tokens(self) -> int:
         # 取整避免浮点边界：恰在 80% 时应触发（>= 语义）

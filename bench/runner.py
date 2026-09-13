@@ -30,8 +30,9 @@ if str(PROJECT_ROOT) not in sys.path:  # `python bench/runner.py` 直接运行�
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from rich.console import Console  # noqa: E402
-from rich.table import Table  # noqa: E402
 
+from bench.report import results_table  # noqa: E402
+from mncc import force_utf8_stdio  # noqa: E402
 from mncc.config import ConfigError, parse_toml  # noqa: E402
 from mncc.llm.client import (  # noqa: E402
     CompletionResult,
@@ -420,24 +421,15 @@ def git_head() -> str:
 
 
 def print_results_table(results: list[TaskResult], metas: dict[str, TaskMeta]) -> None:
-    console = Console()
-    table = Table(title=f"bench 结果（{len(results)} 任务）")
-    for column in ("任务", "难度", "类别", "结果", "verified", "轮数", "tokens", "耗时 s"):
-        table.add_column(column)
-    colors = {"pass": "green", "fail": "red", "timeout": "yellow", "error": "red", "skipped": "dim"}
-    for r in results:
-        meta = metas[r.task_id]
-        table.add_row(
-            r.task_id,
-            meta.difficulty,
-            meta.category,
-            f"[{colors[r.status]}]{r.status}[/]",
-            {True: "✓", False: "✗"}.get(r.verified, "—"),
-            str(r.turns),
-            f"{r.total_tokens:,}",
-            f"{r.elapsed:.1f}",
-        )
-    console.print(table)
+    tasks = [
+        {
+            **asdict(r),
+            "difficulty": metas[r.task_id].difficulty,
+            "category": metas[r.task_id].category,
+        }
+        for r in results
+    ]
+    Console().print(results_table(f"bench 结果（{len(results)} 任务）", tasks))
 
 
 def _run_payload(
@@ -537,18 +529,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _force_utf8_stdio() -> None:
-    # 与 mncc/cli.py 同款：Windows 默认 GBK 控制台打不了表格里的 ✓/✗（§3）
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
-
-
 def main(argv: list[str] | None = None) -> int:
-    _force_utf8_stdio()
+    force_utf8_stdio()
     args = build_arg_parser().parse_args(argv)
     try:
         exit_code = run(

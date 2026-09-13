@@ -19,6 +19,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from rich.console import Console  # noqa: E402
 from rich.table import Table  # noqa: E402
 
+from mncc import force_utf8_stdio  # noqa: E402
+
 
 def load_run(path: str | Path) -> dict[str, Any]:
     """读 results/*.json。文件不存在时报错并列出已有结果文件。"""
@@ -86,13 +88,13 @@ def markdown_table(run: dict[str, Any]) -> str:
     return "\n".join(rows)
 
 
-def summary_table(run: dict[str, Any]) -> Table:
-    """单份跑分的人类可读终端表格（rich）。"""
-    table = Table(title=f"bench 跑分 {_header(run)}")
+def results_table(title: str, tasks: list[dict[str, Any]], *, caption: str | None = None) -> Table:
+    """bench 任务结果表（runner 的实时 TaskResult 与 results/*.json 的 task 字典同构）。"""
+    table = Table(title=title)
     for column in ("任务", "难度", "类别", "结果", "verified", "轮数", "tokens", "耗时 s"):
         table.add_column(column)
     colors = {"pass": "green", "fail": "red", "timeout": "yellow", "error": "red", "skipped": "dim"}
-    for task in run.get("tasks", []):
+    for task in tasks:
         table.add_row(
             task["task_id"],
             task["difficulty"],
@@ -103,13 +105,21 @@ def summary_table(run: dict[str, Any]) -> Table:
             f"{task['total_tokens']:,}",
             f"{task['elapsed']:.1f}",
         )
+    if caption:
+        table.caption = caption
+    return table
+
+
+def summary_table(run: dict[str, Any]) -> Table:
+    """单份跑分的人类可读终端表格（rich）。"""
     summary = run.get("summary") or {}
+    caption = None
     if summary:
-        table.caption = (
+        caption = (
             f"pass_rate {_pct(summary['pass_rate'])}（{summary['pass']}/{summary['total']}）"
             f"，总 tokens {summary['total_tokens']:,}"
         )
-    return table
+    return results_table(f"bench 跑分 {_header(run)}", run.get("tasks", []), caption=caption)
 
 
 def compare_table(old: dict[str, Any], new: dict[str, Any]) -> str:
@@ -163,18 +173,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _force_utf8_stdio() -> None:
-    # 与 mncc/cli.py 同款：Windows 默认 GBK 控制台打不了表格里的 ✓/✗（§3）
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
-
-
 def main(argv: list[str] | None = None) -> int:
-    _force_utf8_stdio()
+    force_utf8_stdio()
     args = build_arg_parser().parse_args(argv)
     try:
         runs = [load_run(p) for p in args.runs]

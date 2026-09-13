@@ -12,7 +12,6 @@ import argparse
 import json
 import os
 import re
-import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -22,7 +21,7 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from rich.console import Console
 
-from . import __version__
+from . import __version__, force_utf8_stdio
 from . import git as gitlib
 from .agent.context import ContextManager
 from .agent.loop import (
@@ -559,16 +558,6 @@ def _write_stats(path: str, result: LoopResult) -> None:
     Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _force_utf8_stdio() -> None:
-    # Windows 控制台默认 GBK，统一 UTF-8 避免乱码（§3）；不可重配时静默跳过
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            try:
-                stream.reconfigure(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
-                pass
-
-
 def _print_startup_error(exc: Exception) -> None:
     console = Console(stderr=True)
     console.print(f"[red]配置错误：[/red]{exc}")
@@ -581,7 +570,7 @@ def _print_startup_error(exc: Exception) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    _force_utf8_stdio()
+    force_utf8_stdio()
     args = build_arg_parser().parse_args(argv)
 
     try:

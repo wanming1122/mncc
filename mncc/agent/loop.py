@@ -28,7 +28,7 @@ from ..llm.client import (
     Usage,
 )
 from ..tools.base import ConfirmFn, ConfirmRefused, ToolRegistry
-from .context import ContextManager, estimate_tokens
+from .context import ContextManager, estimate_tokens, iter_message_texts
 
 STATUS_COMPLETED = "completed"
 STATUS_MAX_TURNS = "max_turns"
@@ -103,12 +103,8 @@ class Session:
         self.total_usage = self.total_usage + usage
 
     def tokens_estimate(self) -> int:
-        total = 0
-        for m in self.messages:
-            total += estimate_tokens(str(m.get("content") or ""))
-            for tc in m.get("tool_calls") or []:
-                total += estimate_tokens(str(tc.get("function", {}).get("arguments") or ""))
-        return total
+        """未校准静态口径（UI 状态栏展示用）。"""
+        return sum(estimate_tokens(text) for text in iter_message_texts(self.messages))
 
 
 def session_to_dict(session: Session) -> dict[str, Any]:
