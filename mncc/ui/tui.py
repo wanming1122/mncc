@@ -71,7 +71,19 @@ from .format import (
 
 HISTORY_PATH = Path.home() / ".mncc" / "history"
 
-SLASH_COMMANDS = ("/help", "/clear", "/model", "/context", "/compact", "/exit")
+# 与 cli.SLASH_USAGE 保持一致：缺了会导致 Tab 补全不提示该命令
+SLASH_COMMANDS = (
+    "/help",
+    "/clear",
+    "/model",
+    "/context",
+    "/compact",
+    "/save",
+    "/resume",
+    "/diff",
+    "/commit",
+    "/exit",
+)
 
 _SPINNER_VERBS = ("思考中", "推敲中", "构思中", "斟酌中", "整理思路中", "起草回复中")
 
