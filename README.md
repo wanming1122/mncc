@@ -187,6 +187,23 @@ bench/
 tests/                # 单元测试 362 项，LLM 一律 mock，MCP 用自写/echo server
 ```
 
+## 文档索引
+
+| 文档 | 内容 |
+| --- | --- |
+| [PROMPT.md](docs/PROMPT.md) | 开发总纲：M1–M6 里程碑定义与验收标准 |
+| [INTERVIEW.md](docs/INTERVIEW.md) | 面试考点清单与答案骨架 |
+| [M1 复盘](docs/M1_RETRO.md) | REPL 与 `-p` 非交互模式（M1 无设计文档） |
+| [M2 设计](docs/M2_DESIGN.md) ｜ [复盘](docs/M2_RETRO.md) | 工具调用闭环 |
+| [M3 设计](docs/M3_DESIGN.md) ｜ [复盘](docs/M3_RETRO.md) | 路径守卫、命令黑名单、diff 预览 |
+| [M4 设计](docs/M4_DESIGN.md) ｜ [复盘](docs/M4_RETRO.md) | 两级上下文压缩、token 在线校准 |
+| [M5 设计](docs/M5_DESIGN.md) ｜ [复盘](docs/M5_RETRO.md) | bench 20 任务评测体系与跑分 |
+| [M6 设计](docs/M6_DESIGN.md) ｜ [复盘](docs/M6_RETRO.md) | MCP 客户端、CI、发布 |
+
+> 以上是**过程文档**，记录决策依据与实测偏差。**当前项目状态一律以本 README 为准。**
+>
+> 一键验收：`python scripts/verify.py`
+
 ## 设计决策与局限
 
 - **零 Agent 框架**：Agent Loop / 流式 Function Calling / 压缩 / MCP 全部手写（教学定位，
