@@ -53,32 +53,27 @@ from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.output import create_output
 from prompt_toolkit.styles import Style
 from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
 
 from .. import __version__
 from .. import git as gitlib
-from ..agent.context import CompactReport, estimate_tokens
+from ..agent.context import CompactReport
 from ..agent.loop import BUDGET_WARN, run_agent_loop
 from ..llm.client import Usage
+from .format import (
+    ACCENT,
+    STARTER_TIPS,
+    compact_panel,
+    context_notes,
+    context_table,
+    error_panel,
+    usage_line,
+)
 
 HISTORY_PATH = Path.home() / ".mncc" / "history"
 
 SLASH_COMMANDS = ("/help", "/clear", "/model", "/context", "/compact", "/exit")
 
-# Claude Code 品牌橙（✻ 星标 / 工具 ● / 输入提示符）
-ACCENT = "#d97757"
-
 _SPINNER_VERBS = ("思考中", "推敲中", "构思中", "斟酌中", "整理思路中", "起草回复中")
-
-# 欢迎框下方的入门提示（Claude Code "Tips for getting started" 版式；行首两空格
-# 前缀同时是 ConversationLexer 的着色锚点）
-STARTER_TIPS = (
-    "直接下任务：读代码、改文件、跑命令，修到测试全绿",
-    "先调研再动手：「登录逻辑在哪些文件？先给方案，别改代码」",
-    "Shift+Tab 切换自动接受编辑（acceptEdits），命令执行仍需确认",
-    "/context 查看上下文占用 · /compact 手动压缩 · /model 切换模型",
-)
 
 
 class ConversationLexer(Lexer):
@@ -339,14 +334,10 @@ class TuiRenderer:
     # ---- 非流式输出 ----
 
     def usage(self, usage: Usage, cumulative: Usage, *, estimated: bool = False) -> None:
-        mark = "≈" if estimated else ""
-        self._emit(
-            f"[dim]{mark}tokens 输入 {usage.prompt_tokens:,} · 输出 {usage.completion_tokens:,}"
-            f" · 本轮 {usage.total_tokens:,} · 累计 {cumulative.total_tokens:,}[/dim]"
-        )
+        self._emit(usage_line(usage, cumulative, estimated=estimated))
 
     def error(self, exc: Exception, *, title: str = "错误") -> None:
-        self._emit(Panel(str(exc), title=f"[red]{title}[/red]", border_style="red"))
+        self._emit(error_panel(exc, title=title))
 
     def hint(self, text: str) -> None:
         self._emit(f"[dim]{text}[/dim]")
@@ -359,46 +350,12 @@ class TuiRenderer:
         self._append(text.rstrip() + "\n")
 
     def compact(self, report: CompactReport) -> None:
-        if report.degraded:
-            note = "[yellow]摘要生成失败，已降级为截断最老消息[/yellow]"
-        elif report.summary_chars == 0:
-            note = "[dim]无可压缩内容[/dim]"
-        else:
-            note = f"[dim]摘要 {report.summary_chars:,} 字符[/dim]"
-        body = f"{report.before_tokens:,} → {report.after_tokens:,} tokens　{note}"
-        self._emit(Panel(body, title="[cyan]上下文压缩[/cyan]", border_style="cyan"))
+        self._emit(compact_panel(report))
 
     def context_view(self, messages, est_tokens: int, *, context=None, real_tokens=None) -> None:
-        table = Table(title=f"上下文概览（估算 ≈{est_tokens:,} tokens）", border_style="dim")
-        table.add_column("#", justify="right", style="dim")
-        table.add_column("角色")
-        table.add_column("字符数", justify="right")
-        table.add_column("≈tokens", justify="right")
-        for i, message in enumerate(messages):
-            content = str(message.get("content") or "")
-            table.add_row(
-                str(i),
-                str(message.get("role", "?")),
-                str(len(content)),
-                f"{estimate_tokens(content):,}",
-            )
-        self._emit(table)
-        if context is None:
-            self._emit("[dim]可用 /compact 手动压缩，或用 /clear 重置上下文[/dim]\n")
-            return
-        calibrated = context.estimate_messages(messages)
-        ratio = calibrated / context.model_context_limit if context.model_context_limit else 0.0
-        self._emit(
-            f"[dim]模型窗口 {context.model_context_limit:,} tokens · 校准后估算"
-            f" ≈{calibrated:,}（{ratio:.1%} 已用）· 压缩阈值 {context.compact_threshold:.0%}"
-            f" · 英文密度系数 ≈{context.estimator.divisor:.2f} 字符/token[/dim]\n"
-        )
-        if real_tokens is not None and context.model_context_limit:
-            self._emit(
-                f"[dim]最近请求实测 {real_tokens:,} tokens"
-                f"（{real_tokens / context.model_context_limit:.1%} 已用）——"
-                "压缩决策以实测值为准[/dim]\n"
-            )
+        self._emit(context_table(messages, est_tokens))
+        for note in context_notes(messages, context, real_tokens):
+            self._emit(note)
 
 
 def can_use_fullscreen() -> bool:

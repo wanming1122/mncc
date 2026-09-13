@@ -21,14 +21,18 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm
 from rich.syntax import Syntax
-from rich.table import Table
 
-from ..agent.context import CompactReport, ContextManager, estimate_tokens
+from ..agent.context import CompactReport, ContextManager
 from ..llm.client import Message, Usage
-from .tui import STARTER_TIPS
-
-# 与全屏 TUI（ui.tui.ACCENT）同款品牌橙
-_ACCENT = "#d97757"
+from .format import (
+    ACCENT,
+    STARTER_TIPS,
+    compact_panel,
+    context_notes,
+    context_table,
+    error_panel,
+    usage_line,
+)
 
 
 class Renderer:
@@ -54,7 +58,7 @@ class Renderer:
         # 与全屏 TUI 的欢迎框同款：Claude Code 式 ✻ + 圆角框 + 入门提示，无常驻色带
         self.console.print(
             Panel.fit(
-                f"[bold {_ACCENT}]✻[/bold {_ACCENT}] [bold]"
+                f"[bold {ACCENT}]✻[/bold {ACCENT}] [bold]"
                 f"Welcome to mncc v{version}![/bold]\n\n"
                 f"[dim]模型 {model}\n目录 {Path.cwd()}[/dim]",
                 border_style="dim",
@@ -124,17 +128,12 @@ class Renderer:
     # ---- 非流式输出 ----
 
     def usage(self, usage: Usage, cumulative: Usage, *, estimated: bool = False) -> None:
-        mark = "≈" if estimated else ""
-        line = (
-            f"[dim]{mark}tokens 输入 {usage.prompt_tokens:,} · 输出 {usage.completion_tokens:,}"
-            f" · 本轮 {usage.total_tokens:,} · 累计 {cumulative.total_tokens:,}[/dim]"
+        (self.usage_console or self.console).print(
+            usage_line(usage, cumulative, estimated=estimated)
         )
-        (self.usage_console or self.console).print(line)
 
     def error(self, exc: Exception, *, title: str = "错误") -> None:
-        (self.error_console or self.console).print(
-            Panel(str(exc), title=f"[red]{title}[/red]", border_style="red")
-        )
+        (self.error_console or self.console).print(error_panel(exc, title=title))
 
     def hint(self, text: str) -> None:
         self.console.print(f"[dim]{text}[/dim]")
@@ -149,16 +148,7 @@ class Renderer:
 
     def compact(self, report: CompactReport) -> None:
         """L2 压缩结果面板（auto 与手动 /compact 共用）。"""
-        if report.degraded:
-            note = "[yellow]摘要生成失败，已降级为截断最老消息[/yellow]"
-        elif report.summary_chars == 0:
-            note = "[dim]无可压缩内容[/dim]"
-        else:
-            note = f"[dim]摘要 {report.summary_chars:,} 字符[/dim]"
-        body = f"{report.before_tokens:,} → {report.after_tokens:,} tokens　{note}"
-        (self.usage_console or self.console).print(
-            Panel(body, title="[cyan]上下文压缩[/cyan]", border_style="cyan")
-        )
+        (self.usage_console or self.console).print(compact_panel(report))
 
     def context_view(
         self,
@@ -168,33 +158,6 @@ class Renderer:
         context: ContextManager | None = None,
         real_tokens: int | None = None,
     ) -> None:
-        table = Table(title=f"上下文概览（估算 ≈{est_tokens:,} tokens）", border_style="dim")
-        table.add_column("#", justify="right", style="dim")
-        table.add_column("角色")
-        table.add_column("字符数", justify="right")
-        table.add_column("≈tokens", justify="right")
-        for i, message in enumerate(messages):
-            content = str(message.get("content") or "")
-            table.add_row(
-                str(i),
-                str(message.get("role", "?")),
-                str(len(content)),
-                f"{estimate_tokens(content):,}",
-            )
-        self.console.print(table)
-        if context is None:
-            self.console.print("[dim]可用 /compact 手动压缩，或用 /clear 重置上下文[/dim]\n")
-            return
-        calibrated = context.estimate_messages(messages)
-        ratio = calibrated / context.model_context_limit if context.model_context_limit else 0.0
-        self.console.print(
-            f"[dim]模型窗口 {context.model_context_limit:,} tokens · 校准后估算"
-            f" ≈{calibrated:,}（{ratio:.1%} 已用）· 压缩阈值 {context.compact_threshold:.0%}"
-            f" · 英文密度系数 ≈{context.estimator.divisor:.2f} 字符/token[/dim]\n"
-        )
-        if real_tokens is not None and context.model_context_limit:
-            self.console.print(
-                f"[dim]最近请求实测 {real_tokens:,} tokens"
-                f"（{real_tokens / context.model_context_limit:.1%} 已用）——"
-                "压缩决策以实测值为准[/dim]\n"
-            )
+        self.console.print(context_table(messages, est_tokens))
+        for note in context_notes(messages, context, real_tokens):
+            self.console.print(note)
