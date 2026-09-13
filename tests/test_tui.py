@@ -491,6 +491,25 @@ def _wait_for(predicate, timeout: float = 10.0, message: str = "条件未满足"
     raise AssertionError(message)
 
 
+def _wait_for_consistent_layout(check, timeout: float = 5.0) -> None:
+    """带重试的布局断言：跨窗口读 render_info 非原子，可能撞上渲染中间态。
+
+    app 线程按 HSplit 顺序逐窗渲染（input 在 hint 之前），测试线程先读 input
+    再读 hint，两读之间可能恰好跨帧——input 是本帧、hint 还是上一帧。真实的
+    布局回归（输入窗被撑到 max=8 / 出现空隙）每一帧都不自洽（超时后原样抛出
+    最后一次断言），中间态下一帧即自洽——用短重试区分两者，消除偶发失败。
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            check()
+            return
+        except AssertionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def _y_offset(ri) -> int:
     """WindowRenderInfo 的 y 偏移（3.0.53 私有属性 _y_offset，新版才有公开属性）。"""
     return ri._y_offset
@@ -553,20 +572,21 @@ def test_tui_layout_input_hugs_content() -> None:
 
             _wait_for(first_rendered, message="10s 内未发生渲染")
 
-            input_w = _find_window(repl, repl._input_buffer)
-            assert input_w.render_info.window_height == 1, (
-                f"空输入时输入框高度应为 1，实际 {input_w.render_info.window_height}"
-            )
-            _assert_no_gap(repl)
+            def assert_input_hugs(height: int) -> None:
+                input_w = _find_window(repl, repl._input_buffer)
+                assert input_w is not None and input_w.render_info is not None
+                assert input_w.render_info.window_height == height, (
+                    f"输入框高度应为 {height}，实际 {input_w.render_info.window_height}"
+                )
+                _assert_no_gap(repl)
+
+            # 几何断言走抗竞态重试（见 _wait_for_consistent_layout）：
+            # 空输入 h=1；3 行内容 h=3；提示行始终紧贴输入框底边框
+            _wait_for_consistent_layout(lambda: assert_input_hugs(1))
 
             repl._input_buffer.text = "line1\nline2\nline3"
             inp.send_text("\x1b[C")  # 再踢一帧：pipe 模式下 invalidate 不主动重绘
-            _wait_for(
-                lambda: _find_window(repl, repl._input_buffer).render_info.window_height == 3,
-                timeout=5.0,
-                message="3 行内容时输入框高度未变为 3",
-            )
-            _assert_no_gap(repl)
+            _wait_for_consistent_layout(lambda: assert_input_hugs(3))
         finally:
             inp.send_text("\x04")  # Ctrl+D 退出
             t.join(timeout=10)
