@@ -28,6 +28,8 @@ import tempfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:  # 脚本移入 scripts/ 后 sys.path[0] 不再是项目根，手动注入
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 PASS = "[PASS]"
 FAIL = "[FAIL]"
