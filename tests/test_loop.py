@@ -26,7 +26,7 @@ from mncc.llm.client import (
     CompletionResult,
     Event,
     LLMClient,
-    LLMConnectionError,
+    LLMError,
     ResponseCompleted,
     TextDelta,
     ToolCall,
@@ -430,7 +430,7 @@ def test_llm_error_returns_error_status(string_console) -> None:
 
         def stream(self, messages, tools=None) -> Iterator[Event]:
             yield TextDelta("开头")
-            raise LLMConnectionError("无法连接服务端")
+            raise LLMError("无法连接服务端")
 
         def complete(self, messages, max_tokens=None) -> CompletionResult:
             return CompletionResult("")  # 本测试不触发压缩

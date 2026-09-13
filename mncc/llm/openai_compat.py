@@ -10,12 +10,8 @@ import openai
 from .client import (
     CompletionResult,
     Event,
-    LLMAuthError,
     LLMClient,
-    LLMConnectionError,
     LLMError,
-    LLMRateLimitError,
-    LLMResponseError,
     Message,
     ResponseCompleted,
     TextDelta,
@@ -27,23 +23,23 @@ from .client import (
 def _to_friendly_error(exc: Exception) -> LLMError:
     """把 openai SDK 异常翻译成"用户知道下一步该干什么"的 LLMError。"""
     if isinstance(exc, openai.AuthenticationError | openai.PermissionDeniedError):
-        return LLMAuthError(
+        return LLMError(
             f"API key 无效或无权限（HTTP {exc.status_code}）："
             "请检查环境变量，或 ~/.mncc/config.toml 中的 api_key_env 指向的变量"
         )
     if isinstance(exc, openai.RateLimitError):
-        return LLMRateLimitError("触发限流或账户额度不足（429）：请稍后重试，或降低调用频率")
+        return LLMError("触发限流或账户额度不足（429）：请稍后重试，或降低调用频率")
     if isinstance(exc, openai.NotFoundError):
-        return LLMResponseError(
+        return LLMError(
             f"模型或接口不存在（404）：请检查配置中的 model 是否为该服务端支持的名称；详情：{exc}"
         )
     if isinstance(exc, openai.APITimeoutError):
-        return LLMConnectionError("请求超时：网络不通或服务端无响应，请稍后重试")
+        return LLMError("请求超时：网络不通或服务端无响应，请稍后重试")
     if isinstance(exc, openai.APIConnectionError):
-        return LLMConnectionError(f"无法连接服务端：{exc}；请检查 base_url 是否正确、网络是否可达")
+        return LLMError(f"无法连接服务端：{exc}；请检查 base_url 是否正确、网络是否可达")
     if isinstance(exc, openai.APIStatusError):
-        return LLMResponseError(f"服务端错误（HTTP {exc.status_code}）：{exc}")
-    return LLMResponseError(f"调用 LLM 失败：{exc}")
+        return LLMError(f"服务端错误（HTTP {exc.status_code}）：{exc}")
+    return LLMError(f"调用 LLM 失败：{exc}")
 
 
 class OpenAICompatClient(LLMClient):

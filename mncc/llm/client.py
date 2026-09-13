@@ -89,23 +89,11 @@ class CompletionResult:
 
 
 class LLMError(Exception):
-    """LLM 调用失败的统一出口。message 必须是面向用户可读的中文。"""
+    """LLM 调用失败的统一出口。message 必须是面向用户可读的中文。
 
-
-class LLMAuthError(LLMError):
-    """API key 无效 / 无权限。"""
-
-
-class LLMRateLimitError(LLMError):
-    """限流或账户额度问题。"""
-
-
-class LLMConnectionError(LLMError):
-    """网络不通 / 超时。"""
-
-
-class LLMResponseError(LLMError):
-    """服务端拒绝请求或返回了无法解析的响应。"""
+    曾按 auth/ratelimit/connection/response 分四个子类，但全仓库从未区分捕获过
+    （用户可读的文案都在 message 里），类型分层只增加维护面——收敛为一个异常。
+    """
 
 
 class LLMClient(ABC):

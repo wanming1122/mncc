@@ -26,8 +26,7 @@ from openai.types.completion_usage import CompletionUsage
 
 import mncc.llm.openai_compat as compat
 from mncc.llm.client import (
-    LLMAuthError,
-    LLMConnectionError,
+    LLMError,
     ResponseCompleted,
     TextDelta,
     Usage,
@@ -170,22 +169,20 @@ def test_stream_options_fallback_for_picky_endpoints(install_fake_openai) -> Non
 
 def test_other_bad_request_is_mapped(install_fake_openai) -> None:
     install_fake_openai([], error=_http_error(openai.BadRequestError, 400))
-    from mncc.llm.client import LLMResponseError
-
-    with pytest.raises(LLMResponseError):
+    with pytest.raises(LLMError):
         list(_make_client().stream(MESSAGES))
 
 
 def test_auth_error_mapped(install_fake_openai) -> None:
     install_fake_openai([], error=_http_error(openai.AuthenticationError, 401))
-    with pytest.raises(LLMAuthError, match="API key"):
+    with pytest.raises(LLMError, match="API key"):
         list(_make_client().stream(MESSAGES))
 
 
 def test_connection_error_mapped(install_fake_openai) -> None:
     request = httpx.Request("POST", "https://fake.local/v1/chat/completions")
     install_fake_openai([], error=openai.APIConnectionError(request=request))
-    with pytest.raises(LLMConnectionError, match="无法连接"):
+    with pytest.raises(LLMError, match="无法连接"):
         list(_make_client().stream(MESSAGES))
 
 
@@ -349,5 +346,5 @@ def test_complete_empty_content_returns_empty_string(install_fake_openai) -> Non
 
 def test_complete_maps_errors(install_fake_openai) -> None:
     install_fake_openai([], error=_http_error(openai.AuthenticationError, 401))
-    with pytest.raises(LLMAuthError, match="API key"):
+    with pytest.raises(LLMError, match="API key"):
         _make_client().complete(MESSAGES)

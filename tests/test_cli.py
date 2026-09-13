@@ -18,7 +18,7 @@ from mncc.llm.client import (
     CompletionResult,
     Event,
     LLMClient,
-    LLMConnectionError,
+    LLMError,
     ResponseCompleted,
     TextDelta,
     ToolCall,
@@ -261,7 +261,7 @@ class FailingClient(LLMClient):
     model = "dummy"
 
     def stream(self, messages, tools=None) -> Iterator[Event]:
-        raise LLMConnectionError("无法连接服务端")
+        raise LLMError("无法连接服务端")
         yield  # pragma: no cover # 使其成为生成器函数
 
     def complete(self, messages, max_tokens=None) -> CompletionResult:
