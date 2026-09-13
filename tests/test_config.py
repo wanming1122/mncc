@@ -1,4 +1,4 @@
-"""config 模块：TOML 子集解析、优先级合并、api_key 解析。"""
+"""config 模块：TOML 解析（标准库 tomllib）、优先级合并、api_key 解析。"""
 
 from __future__ import annotations
 
@@ -9,12 +9,12 @@ from mncc.config import (
     Config,
     ConfigError,
     load_config,
-    parse_toml_subset,
+    parse_toml,
     resolve_api_key,
 )
 
 
-class TestParseTomlSubset:
+class TestParseToml:
     def test_basic_types_and_comments(self) -> None:
         text = "\n".join(
             [
@@ -28,7 +28,7 @@ class TestParseTomlSubset:
                 'tags = ["a", "b"]',
             ]
         )
-        assert parse_toml_subset(text) == {
+        assert parse_toml(text) == {
             "base_url": "https://api.deepseek.com",
             "model": "deepseek-chat",
             "max_turns": 30,
@@ -39,26 +39,31 @@ class TestParseTomlSubset:
         }
 
     def test_escape_subset(self) -> None:
-        assert parse_toml_subset(r'p = "a\"b\\c"') == {"p": 'a"b\\c'}
+        assert parse_toml(r'p = "a\"b\\c"') == {"p": 'a"b\\c'}
 
     def test_empty_array_and_empty_string(self) -> None:
-        assert parse_toml_subset('a = []\nb = ""') == {"a": [], "b": ""}
+        assert parse_toml('a = []\nb = ""') == {"a": [], "b": ""}
 
-    def test_bad_line_reports_lineno(self) -> None:
-        with pytest.raises(ConfigError, match="cfg.toml:2"):
-            parse_toml_subset('model = "x"\njust_a_key', source="cfg.toml")
+    def test_bad_line_reports_source(self) -> None:
+        with pytest.raises(ConfigError, match="cfg.toml"):
+            parse_toml('model = "x"\njust_a_key', source="cfg.toml")
 
-    def test_unsupported_value(self) -> None:
-        with pytest.raises(ConfigError, match="不支持的值"):
-            parse_toml_subset("x = 2026-01-01")
+    def test_full_toml_types_then_unknown_key_rejected(self, tmp_path) -> None:
+        # tomllib 解析完整 TOML（日期等类型照常解析）；非配置键由 load_config 的未知键校验拦下
+        assert list(parse_toml("x = 2026-01-01")) == ["x"]
+        g = tmp_path / "g.toml"
+        g.write_text("x = 2026-01-01\n", encoding="utf-8")
+        with pytest.raises(ConfigError, match="未知"):
+            load_config(None, global_path=g, project_path=tmp_path / "nope")
 
     def test_array_element_must_be_quoted(self) -> None:
-        with pytest.raises(ConfigError, match="数组元素"):
-            parse_toml_subset('x = [a, "b"]')
+        # 数组元素里的裸标识符是 TOML 语法错误 → ConfigError（不允许静默错读）
+        with pytest.raises(ConfigError):
+            parse_toml('x = [a, "b"]')
 
     def test_float_values(self) -> None:
         text = "compact_threshold = 0.8\nneg = -1.5\none = 1.0\nunderscored = 1_2.5"
-        assert parse_toml_subset(text) == {
+        assert parse_toml(text) == {
             "compact_threshold": 0.8,
             "neg": -1.5,
             "one": 1.0,
@@ -66,7 +71,7 @@ class TestParseTomlSubset:
         }
 
     def test_float_without_dot_stays_int(self) -> None:
-        assert parse_toml_subset("x = 1") == {"x": 1}
+        assert parse_toml("x = 1") == {"x": 1}
 
 
 class TestMcpServersInlineTable:
@@ -81,7 +86,7 @@ class TestMcpServersInlineTable:
             'mcp_servers = [{ name = "echo", command = "python", '
             'args = ["-m", "mncc.mcp.echo_server"] }]'
         )
-        assert parse_toml_subset(text) == {
+        assert parse_toml(text) == {
             "mcp_servers": [
                 {"name": "echo", "command": "python", "args": ["-m", "mncc.mcp.echo_server"]}
             ]
@@ -90,16 +95,16 @@ class TestMcpServersInlineTable:
     def test_inline_table_string_containing_comma(self) -> None:
         # 引号内的逗号不应被当作元素分隔
         text = 'mcp_servers = [{ name = "a,b", command = "python" }]'
-        assert parse_toml_subset(text) == {"mcp_servers": [{"name": "a,b", "command": "python"}]}
+        assert parse_toml(text) == {"mcp_servers": [{"name": "a,b", "command": "python"}]}
 
     def test_inline_table_args_may_be_omitted(self) -> None:
         text = 'mcp_servers = [{ name = "echo", command = "python" }]'
-        assert parse_toml_subset(text) == {"mcp_servers": [{"name": "echo", "command": "python"}]}
+        assert parse_toml(text) == {"mcp_servers": [{"name": "echo", "command": "python"}]}
 
     def test_array_mixed_string_and_table_rejected(self) -> None:
-        # 数组仍以字符串为主；混入裸标识符要报错（不允许静默错读）
-        with pytest.raises(ConfigError, match="数组元素"):
-            parse_toml_subset('x = ["a", b]')
+        # 数组混入裸标识符是 TOML 语法错误 → ConfigError（不允许静默错读）
+        with pytest.raises(ConfigError):
+            parse_toml('x = ["a", b]')
 
     def test_load_config_mcp_servers_tuple(self, tmp_path) -> None:
         g = self._write(

@@ -32,7 +32,7 @@ if str(PROJECT_ROOT) not in sys.path:  # `python bench/runner.py` 直接运行�
 from rich.console import Console  # noqa: E402
 from rich.table import Table  # noqa: E402
 
-from mncc.config import ConfigError, parse_toml_subset  # noqa: E402
+from mncc.config import ConfigError, parse_toml  # noqa: E402
 from mncc.llm.client import (  # noqa: E402
     CompletionResult,
     Event,
@@ -83,12 +83,12 @@ class TaskResult:
 
 
 def load_meta(task_id: str) -> TaskMeta:
-    """读 tasks/<id>/meta.toml（复用 mncc 的 TOML 子集解析器，零新依赖）。"""
+    """读 tasks/<id>/meta.toml（标准库 tomllib 解析）。"""
     task_dir = TASKS_DIR / task_id
     meta_path = task_dir / "meta.toml"
     if not meta_path.is_file():
         raise ConfigError(f"任务 {task_id} 缺少 meta.toml：{meta_path}")
-    raw = parse_toml_subset(meta_path.read_text(encoding="utf-8"), source=str(meta_path))
+    raw = parse_toml(meta_path.read_text(encoding="utf-8"), source=str(meta_path))
     missing = {"name", "category", "difficulty"} - set(raw)
     if missing:
         raise ConfigError(f"{meta_path} 缺少字段：{', '.join(sorted(missing))}")

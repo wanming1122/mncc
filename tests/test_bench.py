@@ -114,7 +114,7 @@ def test_prepare_workdir_copies_init_and_task_not_test(tmp_path: Path) -> None:
 
 
 def test_write_task_config_injects_max_turns_by_difficulty(tmp_path: Path) -> None:
-    from mncc.config import parse_toml_subset
+    from mncc.config import parse_toml
 
     for difficulty, expected in DIFFICULTY_MAX_TURNS.items():
         work = tmp_path / f"parse-{difficulty}"
@@ -123,7 +123,7 @@ def test_write_task_config_injects_max_turns_by_difficulty(tmp_path: Path) -> No
         content = (work / ".mncc.toml").read_text(encoding="utf-8")
         assert f"max_turns = {expected}" in content
         # 注入的配置必须能被 mncc 自己的解析器读回（复用合并链而非手写格式）
-        raw = parse_toml_subset(content)
+        raw = parse_toml(content)
         assert raw["max_turns"] == expected
 
 

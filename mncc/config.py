@@ -1,15 +1,16 @@
 """配置加载：内置默认 → ~/.mncc/config.toml → 项目 ./.mncc.toml → 环境变量 → 命令行。
 
-为什么手写 TOML 子集解析器而不引入 tomli：依赖白名单（§3）里没有 tomli；
-标准库 tomllib 需要 Python 3.11，而项目承诺 3.10+；配置文件只需要扁平的
-字符串/整数/布尔/字符串数组（M6 起数组元素支持内联表，见 D2），~90 行
-子集解析器加单测足够覆盖。
+TOML 解析直接用标准库 tomllib（3.11+；requires-python 已提到 3.11——3.10 将于
+2026-10 EOL）。曾自带的 ~130 行 TOML 子集解析器就此退役：标准库零依赖、覆盖
+完整语法（含内联表、下划线数字、行尾注释）。解析失败统一转成带来源的
+ConfigError：配置文件宁可失败得早。
 """
 
 from __future__ import annotations
 
 import os
 import re
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -42,145 +43,23 @@ class Config:
     # ---- M6：MCP server 列表（D2）。cli 层再转成 McpServerConfig，避免反向依赖 mcp 包 ----
     mcp_servers: tuple[dict[str, object], ...] = ()
     # ---- 命令权限白名单（glob 通配符）：allow 免确认、deny 额外拦截。
-    # 平铺键而非 [permissions] 段：手写 TOML 子集解析器不支持顶层表。----
+    # 平铺键而非 [permissions] 段：保持配置文件扁平，与既有配置文件兼容 ----
     allow_commands: tuple[str, ...] = ()
     deny_commands: tuple[str, ...] = ()
 
 
 _CONFIG_FIELDS = {f.name for f in fields(Config)}
 
-_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.+)$")
-_STR_DQ_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$')
-_STR_SQ_RE = re.compile(r"^'([^']*)'(?:\s+#.*)?$")
-_INT_RE = re.compile(r"^-?\d[\d_]*$")
-_FLOAT_RE = re.compile(r"^-?\d[\d_]*\.\d[\d_]*$")
 # D2：name 限小写字母/数字/下划线/连字符，防命名空间注入（mcp__ 前缀冲突）
 _MCP_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 
 
-def parse_toml_subset(text: str, *, source: str = "<string>") -> dict[str, Any]:
-    """解析 mncc 需要的 TOML 子集：注释、字符串、整数、小数、布尔、数组。
-
-    M6（D2）数组元素扩展为两种：双引号字符串 / 内联表 `{ k = v, ... }`
-    （内联表的值仍限既有标量子集，不支持嵌套表）。
-    刻意不支持：转义换行、多行字符串、顶层表、日期等。写出这些会得到带
-    行号的报错而不是静默错读——配置文件宁可失败得早。
-    """
-    result: dict[str, Any] = {}
-    for lineno, raw in enumerate(text.splitlines(), start=1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        match = _KEY_RE.match(line)
-        if match is None:
-            raise ConfigError(f"{source}:{lineno} 无法解析的行：{line!r}")
-        key, value = match.group(1), match.group(2).strip()
-        result[key] = _parse_value(value, where=f"{source}:{lineno}")
-    return result
-
-
-def _parse_value(value: str, *, where: str) -> Any:
-    if value.startswith('"'):
-        match = _STR_DQ_RE.match(value)
-        if match is None:
-            raise ConfigError(f"{where} 双引号字符串格式错误：{value!r}")
-        # 子集只支持 \" 与 \\ 两种转义，其余 \x 原样保留字符 x
-        return re.sub(r"\\(.)", r"\1", match.group(1))
-    if value.startswith("'"):
-        match = _STR_SQ_RE.match(value)
-        if match is None:
-            raise ConfigError(f"{where} 单引号字符串格式错误：{value!r}")
-        return match.group(1)
-
-    stripped = value.split("#", 1)[0].strip()  # 无引号值允许行尾注释
-    if _INT_RE.fullmatch(stripped):
-        return int(stripped.replace("_", ""))
-    if _FLOAT_RE.fullmatch(stripped):
-        return float(stripped.replace("_", ""))
-    if stripped == "true":
-        return True
-    if stripped == "false":
-        return False
-    if stripped.startswith("[") and stripped.endswith("]"):
-        inner = stripped[1:-1].strip()
-        if not inner:
-            return []
-        return _parse_array(inner, where=where)
-    raise ConfigError(f"{where} 不支持的值（子集仅支持 字符串/整数/小数/布尔/数组）：{value!r}")
-
-
-def _parse_array(inner: str, *, where: str) -> list[Any]:
-    """解析数组元素：双引号字符串或内联表 `{ k = v, ... }`（D2）。"""
-    result: list[Any] = []
-    for elem in _split_top_level(inner):
-        elem = elem.strip()
-        if not elem:
-            raise ConfigError(f"{where} 数组元素不能为空")
-        if elem.startswith("{"):
-            result.append(_parse_inline_table(elem, where=where))
-        elif elem.startswith('"'):
-            match = _STR_DQ_RE.match(elem)
-            if match is None:
-                raise ConfigError(f"{where} 数组元素格式错误：{elem!r}")
-            result.append(re.sub(r"\\(.)", r"\1", match.group(1)))
-        else:
-            raise ConfigError(f"{where} 数组元素必须是双引号字符串或内联表：{elem!r}")
-    return result
-
-
-def _parse_inline_table(text: str, *, where: str) -> dict[str, Any]:
-    """解析 `{ name = "echo", command = "python", ... }`（值仍限标量子集）。"""
-    if not (text.startswith("{") and text.endswith("}")):
-        raise ConfigError(f"{where} 内联表格式错误：{text!r}")
-    inner = text[1:-1].strip()
-    table: dict[str, Any] = {}
-    if not inner:
-        return table
-    for piece in _split_top_level(inner):
-        match = _KEY_RE.match(piece)
-        if match is None:
-            raise ConfigError(f"{where} 内联表键值格式错误：{piece!r}")
-        key, value = match.group(1), match.group(2).strip()
-        table[key] = _parse_value(value, where=where)
-    return table
-
-
-def _split_top_level(text: str) -> list[str]:
-    """按逗号切分，但忽略引号内与方括号/花括号内的逗号（深度感知）。"""
-    parts: list[str] = []
-    current: list[str] = []
-    depth = 0
-    in_str = False
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if in_str:
-            current.append(ch)
-            if ch == "\\" and i + 1 < len(text):  # 引号内的转义整体保留
-                current.append(text[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                in_str = False
-            i += 1
-            continue
-        if ch == '"':
-            in_str = True
-            current.append(ch)
-        elif ch in "[{":
-            depth += 1
-            current.append(ch)
-        elif ch in "]}":
-            depth = max(depth - 1, 0)
-            current.append(ch)
-        elif ch == "," and depth == 0:
-            parts.append("".join(current).strip())
-            current = []
-        else:
-            current.append(ch)
-        i += 1
-    parts.append("".join(current).strip())
-    return parts
+def parse_toml(text: str, *, source: str = "<string>") -> dict[str, Any]:
+    """解析 TOML 配置文本；任何解析错误都转成带来源的 ConfigError。"""
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"{source}: {exc}") from exc
 
 
 def load_config(
@@ -196,7 +75,7 @@ def load_config(
     raw: dict[str, Any] = {}
     for path in (global_path, project_path):
         if path.is_file():
-            raw.update(parse_toml_subset(path.read_text(encoding="utf-8"), source=str(path)))
+            raw.update(parse_toml(path.read_text(encoding="utf-8"), source=str(path)))
     for cfg_key, env_name in ENV_OVERRIDES.items():
         env_value = os.environ.get(env_name)
         if env_value:
