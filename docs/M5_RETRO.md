@@ -19,7 +19,7 @@
 
 1. **先盘契约**（`M5_DESIGN.md` §1）：`LoopResult`（status/turns/usage/elapsed/content）自
    M2 定型，本就是为评测记账预留的接口；`mncc -p` 退出码契约（0/1/130）、TOML 子集
-   解析器、verify_m3.py 的"子进程 + PYTHONPATH + 临时目录"模式全部可复用。**为什么先盘**：
+   解析器、scripts/verify.py 的"子进程 + PYTHONPATH + 临时目录"模式全部可复用。**为什么先盘**：
    评测的判分口径（D1）与记账通道（D4）必须先于任务设计定，否则 runner 会写出第二套不一致逻辑。
 2. **设计拍板 D1–D8** 落 `M5_DESIGN.md`，经用户确认。
 3. **唯一核心改动**：`--stats-json`（初版"成功才落盘"；真实跑分事故后改为"graceful 全落盘"，见 §4）。

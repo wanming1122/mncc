@@ -240,7 +240,7 @@ README 补全：顶部 CI badge；「配置」加 mcp_servers 示例；「使用
 | `tests/test_config.py` | （补）mcp_servers 内联表解析、非法 name/command/args 报 ConfigError、数组含非内联表元素报错 |
 | `tests/test_cli.py` | （补）`_connect_mcp` 空列表返回 [ ]；attach 生命周期：成功连接被 close（用 fake 转） |
 
-注：`bench/` 20 任务与 mock 冒烟均不涉及 MCP；version verify_m3.py 保持不动（不强行扩层）。
+注：`bench/` 20 任务与 mock 冒烟均不涉及 MCP；version scripts/verify.py 保持不动（不强行扩层）。
 
 ## 5. 验收（PROMPT §5.A/§10 对应条目）
 

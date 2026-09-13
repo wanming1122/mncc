@@ -299,7 +299,7 @@ power 提示：`context_view` 签名加关键字参数带默认值，既有调�
 2. 只动 §1 列出的文件；tools/safety/LLM 流式路径不碰
 3. 保留 `estimate_tokens` 模块级签名；新参数都有默认值（既有测试零改动跑绿）
 4. 每个已完成单元：先跑 `python -m pytest -q` 与 `python -m ruff check .` 再继续
-5. 完成后更新本文件状态行与 README 路线图，并给出验收清单让用户跑 `python verify_m3.py`
+5. 完成后更新本文件状态行与 README 路线图，并给出验收清单让用户跑 `python scripts/verify.py`
    （该脚本第 2 层仍作为 M3 回归，M4 完成后可在脚本中追加 M4 冒烟层）
 
 ## 7. 面试点备忘（写进后续 INTERVIEW.md 的素材）

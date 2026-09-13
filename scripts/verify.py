@@ -1,4 +1,4 @@
-"""M3 一键验收脚本：`python verify_m3.py`（M4 完成后追加了第 2.5 层 M4 冒烟）
+"""M3 一键验收脚本：`python scripts/verify.py`（M4 完成后追加了第 2.5 层 M4 冒烟）
 
 对照 PROMPT.md §11 验收场景，解决两个痛点：
 - 不再需要交互式 REPL（用 `-p --yolo` 非交互 + 直接驱动真实 ToolRegistry）
@@ -27,7 +27,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 PASS = "[PASS]"
 FAIL = "[FAIL]"

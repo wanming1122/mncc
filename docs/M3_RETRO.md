@@ -25,7 +25,7 @@
    打补丁（D7），第一个 edit 调用就炸穿 agent 循环。
 4. 测试跟随第 3、4 步（叶子模块、契约改造）推进，随新工具同步扩展 `test_safety.py`、
    `test_tools_search.py`，每步跑 `pytest + ruff` 及时暴露契约破坏。
-5. 验收因"交互 REPL 不便 + 流程繁琐"改为脚本化：产出 `verify_m3.py`（无 API 跑两层，
+5. 验收因"交互 REPL 不便 + 流程繁琐"改为脚本化：产出 `scripts/verify.py`（无 API 跑两层，
    有 key 才跑端到端；M4 后追加压缩冒烟层沿用至 M6）。
 
 ## 3. 关键设计决策
@@ -63,7 +63,7 @@
   跳过**（Windows 无建链权限），ruff 零报错（`M3_DESIGN.md` 状态行）。
 - 装配验证：六工具齐全；`rm -rf` 经 registry 返回 is_error（`--yolo` 不解锁）；工作区外
   路径被拒；edit diff 预览含 `+/-`。
-- `verify_m3.py` 实测第 1/2 层全绿。
+- `scripts/verify.py` 实测第 1/2 层全绿。
 
 ## 6. 一分钟面试讲述版
 

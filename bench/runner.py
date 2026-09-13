@@ -140,7 +140,7 @@ def write_task_config(workdir: Path, meta: TaskMeta) -> None:
 
 
 def _sub_env() -> dict[str, str]:
-    # 让 `python -m mncc` / pytest 在任意 cwd（临时目录）下都能找到 mncc 包（verify_m3 模式）
+    # 让 `python -m mncc` / pytest 在任意 cwd（临时目录）下都能找到 mncc 包（verify 模式）
     env = dict(os.environ)
     env["PYTHONPATH"] = str(PROJECT_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
     env["PYTHONUTF8"] = "1"  # Windows 子进程统一 UTF-8（§3）

@@ -31,7 +31,7 @@ auto-compact（system + 摘要 + 最近 2 轮，摘要经非流式 summarize）�
 4. `loop.py` 编排：守卫区后触发 `compact_session`（auto/手动共用一份实现）、
    `context.estimator.observe(...)` 校准、4 条工具回填路径统一过 L1。
 5. 测试随 4 步推进，扩展约 32 项；**先跑旧测试确认契约未破坏，再补新断言**。
-   收尾 `verify_m3.py` 追加第 2.5 层 M4 冒烟。
+   收尾 `scripts/verify.py` 追加第 2.5 层 M4 冒烟。
 
 ## 3. 关键设计决策
 
@@ -68,7 +68,7 @@ auto-compact（system + 摘要 + 最近 2 轮，摘要经非流式 summarize）�
 
 - 测试：M3 末 200 项 → **M4 末 232 项全绿（新增 32 项）**，ruff 零报错
   （`M4_DESIGN.md` 状态行）。
-- `verify_m3.py` 第 1/2/2.5 层实测全 PASS（第 2.5 层为 M4 冒烟：配置/触发边界/L1/
+- `scripts/verify.py` 第 1/2/2.5 层实测全 PASS（第 2.5 层为 M4 冒烟：配置/触发边界/L1/
   L2 结构/降级），无 API。
 - **本机真实验收未完成即进 M5**（记忆 topics.md 20260903）：场景 3（大文件逼近窗口
   观察 auto-compact）、REPL `/compact`/`/context`、verify 第 3 层需真实 API，M4 收尾

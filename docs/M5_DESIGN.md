@@ -31,7 +31,7 @@ M1–M4 已完成 232 项测试全绿、ruff 零报错。M5 复用现有基建�
   （runner 记账用后者）；
 - 依赖白名单（§3）没有新第三方库——bench 全部用标准库 + 已有依赖（rich 渲染表格）；
 - Python 3.10 兼容、ruff line-length 100、Windows + Git Bash 下子进程统一 UTF-8；
-- `verify_m3.py` 已验证的"子进程跑 `mncc -p` + PYTHONPATH 注入 + 临时目录"模式，就是
+- `scripts/verify.py` 已验证的"子进程跑 `mncc -p` + PYTHONPATH 注入 + 临时目录"模式，就是
   runner 真实模式的雏形。
 
 ## 2. 已拍板的决策（含理由，面试点）
