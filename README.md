@@ -2,11 +2,13 @@
 
 > 终端里的 AI 编程助手：我用自然语言下达任务，它自主读写文件、搜索代码、执行命令、修改代码并验证，直到任务完成。
 >
-> 教学向"简历级"项目：**零 Agent 框架**，从零手写 Agent Loop、流式 Function Calling、两级上下文压缩、**手写 MCP 客户端**，并自建评测体系。
+> 教学向"简历级"项目：**未引入现成 Agent 框架**，Agent Loop、流式 Function Calling、两级上下文压缩与 **MCP 客户端**均按公开协议自建。
+>
+> 开发方式：全程 AI 辅助编程（Claude Code / Codex）——本人负责需求拆解、架构与接口设计、Prompt 编排与逐段审阅，再以 362 通过 / 2 跳过的测试和 20 任务评测体系做客观验证。
 
 [![CI](https://github.com/wanming1122/mncc/actions/workflows/ci.yml/badge.svg)](https://github.com/wanming1122/mncc/actions/workflows/ci.yml)
 
-**当前状态：M6 完成 + 工程收尾** —— 手写 MCP 客户端（JSON-RPC over stdio，零 SDK）+ 全屏 TUI + 会话持久化（/save /resume）+ git 集成（/diff /commit）+ CLAUDE.md 项目记忆 + 命令权限白名单（allow/deny_commands）+ CI + 发布，362 项测试全绿（362 通过 + 2 跳过，测试覆盖率 88%，含本机 `mcp__echo__echo` 端到端验收）。路线图见文末。
+**当前状态：M6 完成 + 工程收尾** —— 自建 MCP 客户端（按 JSON-RPC over stdio 公开规范实现，不引第三方 SDK）+ 全屏 TUI + 会话持久化（/save /resume）+ git 集成（/diff /commit）+ CLAUDE.md 项目记忆 + 命令权限白名单（allow/deny_commands）+ CI + 发布，362 项测试全绿（362 通过 + 2 跳过，测试覆盖率 88%，含本机 `mcp__echo__echo` 端到端验收）。路线图见文末。
 
 ## 安装
 
@@ -174,7 +176,7 @@ mncc/
   tools/base.py       # Tool 抽象 + ToolRegistry（参数解析、确认门禁、错误回填）
   tools/files.py      # read_file / write_file
   tools/command.py    # run_command（UTF-8、超时强杀、输出截断）
-  mcp/protocol.py     # MCP 帧编解码（Content-Length framing，手写，零 SDK）
+  mcp/protocol.py     # MCP 帧编解码（Content-Length framing，按公开规范自建，不引 SDK）
   mcp/client.py       # McpClient（子进程生命周期）/ McpTool / attach_mcp_tools
   mcp/echo_server.py  # 验收/测试用最小 MCP server（纯标准库）
   ui/render.py        # rich 渲染器：流式纯文本输出、工具进度行、压缩面板
@@ -206,9 +208,9 @@ tests/                # 单元测试 362 项，LLM 一律 mock，MCP 用自写/e
 
 ## 设计决策与局限
 
-- **零 Agent 框架**：Agent Loop / 流式 Function Calling / 压缩 / MCP 全部手写（教学定位，
-  代价是并发/容错/协议演进需自担，用接口隔离）。
-- **MCP 手写不引 SDK**（M6 D1）：JSON-RPC over stdio 是公开规范，实现成本可控；
+- **未用现成 Agent 框架**：Agent Loop / 流式 Function Calling / 压缩 / MCP 均自建（教学定位，
+  代价是并发/容错/协议演进需自担，用接口隔离）。代码由 AI 辅助生成，本人负责设计取舍与逐段审阅。
+- **MCP 自建不引 SDK**（M6 D1）：JSON-RPC over stdio 是公开规范，实现成本可控；
   `mcp__<server>__<tool>` 命名空间隔离，远端工具与本地工具共用一条抽象链
   （Tool/ToolRegistry/确认门禁/错误回填）。
 - **远端副作用默认确认**（M6 D3）：MCP 工具对用户是黑盒，`needs_confirm` 默认 True，
@@ -239,7 +241,7 @@ python bench/runner.py --mode mock  # bench 管线冒烟（无 API）
 - [x] **M3** 补全工具集 + diff 预览确认 + 路径/命令守卫
 - [x] **M4** 两级上下文压缩 + token 计量 + 完整配置系统
 - [x] **M5** bench 20 任务评测 + 首次跑分（基线 20/20，100%）+ 评测驱动迭代（1 轮，数据见「跑分」）
-- [x] **M6** 手写 MCP 客户端 + CI（GitHub Actions）+ 发布（GitHub Release / pipx git 安装）+ INTERVIEW.md + README 补全
+- [x] **M6** 自建 MCP 客户端 + CI（GitHub Actions）+ 发布（GitHub Release / pipx git 安装）+ INTERVIEW.md + README 补全
 - [ ] **M7** 子代理 / 检查点回滚（MCP 之外的可选差异化模块）
 
 ## License
