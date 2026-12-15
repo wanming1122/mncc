@@ -40,6 +40,33 @@ def _as_text(data: object) -> str:
     return str(data)
 
 
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """超时强杀整棵进程树。
+
+    Windows 下 proc.kill() 只杀 shell（cmd.exe），孙进程会变孤儿继续跑
+    （例如被掐断的 pytest 还在写临时目录）；taskkill /T 才能连坐。
+    POSIX 走 proc.kill()——本工具不建独立进程组，杀 shell 后子进程由
+    init 收养，这里只保证自己收尸。
+    """
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # taskkill 不可用：退回 proc.kill()
+    try:
+        proc.kill()  # 杀 shell 并立即收尸，避免僵尸
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 class RunCommandTool(Tool):
     name = "run_command"
     description = (
@@ -135,11 +162,7 @@ class RunCommandTool(Tool):
             proc.wait(timeout=t)
         except subprocess.TimeoutExpired:
             timed_out = True
-            try:
-                proc.kill()  # 杀掉 shell 后立即收尸，避免僵尸
-                proc.wait()
-            except OSError:
-                pass
+            _kill_tree(proc)  # 连孙进程一起收尸（Windows 下 kill 只杀 shell）
         for thread in pump_threads:
             # 超时后：子进程可能残留（Windows 孤儿），join 限时避免阻塞
             thread.join(timeout=2 if timed_out else None)

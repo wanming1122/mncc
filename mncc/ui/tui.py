@@ -634,7 +634,13 @@ class TuiRepl:
     # ---- 输入处理 ----
 
     def _on_accept(self, _buffer) -> None:
-        """Enter 发送：斜杠命令走 handle_slash；普通消息入会话并起工作线程。
+        """Enter 发送：斜杠命令与普通消息都交给工作线程执行。
+
+        为什么斜杠命令也要离开事件循环线程：/commit 的确认面板要等主线程按键
+        应答，/compact 与 /commit 还会同步调 LLM——在 _on_accept（事件循环
+        线程）里跑，confirm 里 event.wait() 等的是"接收按键的那个循环"，
+        全屏 app 会永久挂死。线程模型与 agent 任务一致：主线程只管
+        输入/渲染/按键应答，命令与任务都在 worker 里跑。
 
         不在本方法里清空输入——validate_and_handle 在 accept_handler 之后会
         append_to_history 再 reset（先清空会把空串记进历史）。
@@ -643,20 +649,44 @@ class TuiRepl:
         if not text.strip():
             return
         if text.startswith("/"):
-            if not self._handle_slash(
-                text,
-                session=self._session,
-                client=self._client,
-                renderer=self._renderer,
-                context=self._context,
-            ):
-                assert self._app is not None
-                self._app.exit()
+            self._start_slash(text)
             return
         self._session.add_user(text)
         # 回显用户输入到对话区（Claude Code 风格：自己说过的话可见）
         self._renderer.print_text(f"> {text}")
         self._start_worker()
+
+    def _start_slash(self, text: str) -> None:
+        """在工作线程执行一条斜杠命令（见 _on_accept 的线程模型说明）。"""
+        if self._busy:  # 与 Enter 一致：生成中不并发执行命令
+            return
+        self._busy = True
+        self._invalidate()
+
+        def run() -> None:
+            keep_running = True
+            try:
+                keep_running = self._handle_slash(
+                    text,
+                    session=self._session,
+                    client=self._client,
+                    renderer=self._renderer,
+                    context=self._context,
+                )
+            except Exception as exc:  # 命令内部的意外异常不该炸掉整个 REPL
+                self._renderer.error(exc)
+            finally:
+                self._busy = False
+                self._invalidate()
+            if not keep_running:
+                # 退出必须回主线程：app.exit() 不是线程安全的
+                loop = getattr(self._app, "loop", None)
+                if loop is not None and not loop.is_closed() and loop.is_running():
+                    loop.call_soon_threadsafe(self._exit_app)
+                else:
+                    self._exit_app()
+
+        threading.Thread(target=run, name="mncc-slash", daemon=True).start()
 
     def _confirm_adapter(self, tool, args) -> bool:
         """ConfirmFn：(tool, args) -> bool。acceptEdits 模式对写/编辑免确认，
@@ -710,6 +740,22 @@ class TuiRepl:
         return self._app
 
     def _sync_output(self) -> None:
+        """把渲染模型的纯文本同步进只读 Buffer。
+
+        必须回到事件循环线程执行：Buffer 不是线程安全的，而本方法会被
+        agent / 斜杠命令的工作线程调用（stream_delta 每来一个 token 一次）。
+        事件循环尚未启动或已关闭时直接同步执行——那时没有并发渲染。
+        """
+        loop = getattr(self._app, "loop", None)
+        if loop is not None and not loop.is_closed() and loop.is_running():
+            try:
+                loop.call_soon_threadsafe(self._apply_output)
+                return
+            except RuntimeError:
+                pass  # 事件循环刚好关掉：退回同步执行
+        self._apply_output()
+
+    def _apply_output(self) -> None:
         self._output_buffer.text = self._renderer.text
         self._output_buffer.cursor_position = len(self._renderer.text)
         self._invalidate()
@@ -717,6 +763,16 @@ class TuiRepl:
     def _invalidate(self) -> None:
         if self._app is not None:
             self._app.invalidate()
+
+    def _exit_app(self) -> None:
+        """退出 app：已在退出（Ctrl+D 抢先）时忽略，避免 future 重复 set。"""
+        app = self._app
+        if app is None:
+            return
+        try:
+            app.exit()
+        except Exception:  # noqa: BLE001 - 退出竞态无副作用，只此一处吞掉
+            pass
 
     def run(self) -> int:
         self._app = self._make_app()

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import sys
+import time
+
 import pytest
 
 from mncc.safety import CommandGuard
@@ -42,6 +46,34 @@ def test_timeout_shows_partial_output(cmd) -> None:
     script = "python -c \"import time; print('partial', flush=True); time.sleep(60)\""
     with pytest.raises(Exception, match="已产生"):
         cmd.run(script, timeout=1)
+
+
+def test_timeout_kills_grandchildren(cmd, tmp_path) -> None:
+    """超时要连孙进程一起收尸（回归：Windows 下 kill 只杀 shell，孙进程变孤儿）。
+
+    孙进程每 0.1s 往 tick.txt 写一次时间戳：收尸成功 → 内容冻结；失败 → 继续变。
+    POSIX 上本工具不建进程组，只杀 shell，故只在 Windows 断言进程树。
+    """
+    if os.name != "nt":
+        pytest.skip("Windows 专用：taskkill /T 的进程树收尸")
+    heartbeat = tmp_path / "hb.py"
+    heartbeat.write_text(
+        "import time\n"
+        "from pathlib import Path\n"
+        "p = Path(__file__).with_name('tick.txt')\n"
+        "for _ in range(200):\n"
+        "    p.write_text(str(time.time()))\n"
+        "    time.sleep(0.1)\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(Exception, match="超过.*未结束"):
+        cmd.run(f'"{sys.executable}" "{heartbeat}"', timeout=1)
+
+    tick = tmp_path / "tick.txt"
+    assert tick.is_file(), "孙进程没跑起来，测试前提不成立"
+    frozen = tick.read_text(encoding="utf-8")
+    time.sleep(1.0)
+    assert tick.read_text(encoding="utf-8") == frozen, "孙进程仍在写：进程树没被收掉"
 
 
 def test_timeout_clamped_to_max(cmd) -> None:

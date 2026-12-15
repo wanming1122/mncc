@@ -8,9 +8,12 @@ InterruptibleClient 是纯逻辑包装，confirm 是 Event 状态机——都可
 from __future__ import annotations
 
 import io
+import shutil
+import subprocess
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from prompt_toolkit.document import Document
@@ -462,6 +465,100 @@ def test_context_line_prefers_measured_tokens() -> None:
 
 
 # ---- 布局几何：输入框紧贴内容、无空隙（回归：输入窗被撑满 max）----
+
+
+# ---- 斜杠命令的线程模型：不得阻塞事件循环 ----
+
+
+class _CommitClient:
+    """complete() 给 /commit 生成提交信息。"""
+
+    model = "dummy"
+
+    def stream(self, messages, tools=None) -> Iterator[Event]:
+        yield from ()
+
+    def complete(self, messages, max_tokens=None) -> CompletionResult:
+        return CompletionResult("fix: 测试提交信息")
+
+
+def _git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+def _last_commit_subject(repo: Path) -> str:
+    proc = subprocess.run(
+        ["git", "log", "-1", "--pretty=%s"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def test_slash_commit_confirm_is_reachable(tmp_path: Path, monkeypatch) -> None:
+    """回归：/commit 的确认只能由主线程按键应答，命令必须离开事件循环线程。
+
+    旧实现把 handle_slash 直接跑在 _on_accept（事件循环线程）里，confirm 的
+    event.wait() 阻塞的正是在等按键的那个循环 —— 全屏 app 永久挂死。
+    """
+    if shutil.which("git") is None:
+        pytest.skip("需要 git")
+    monkeypatch.chdir(tmp_path)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "user.email", "t@example.com")
+    _git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "init")
+    (tmp_path / "a.txt").write_text("hello\nworld\n", encoding="utf-8")
+
+    session = Session("sys")
+    context = ContextManager(
+        model_context_limit=128_000, compact_threshold=0.8, summary_max_tokens=500
+    )
+    with create_pipe_input() as inp:
+        repl = TuiRepl(
+            _CommitClient(),
+            ToolRegistry(),
+            session,
+            context,
+            max_turns=5,
+            token_budget=100_000,
+            yolo=False,
+            handle_slash=handle_slash,
+            input=inp,
+            output=DummyOutput(),
+        )
+        app_thread = threading.Thread(target=repl.run, daemon=True)
+        app_thread.start()
+        try:
+            inp.send_text("/commit\r")
+            _wait_for(
+                lambda: repl._renderer.has_pending_confirm,
+                timeout=10,
+                message="确认面板未出现：/commit 仍在事件循环线程里阻塞",
+            )
+            inp.send_text("y")
+            _wait_for(
+                lambda: _last_commit_subject(tmp_path) == "fix: 测试提交信息",
+                timeout=10,
+                message="确认后 10s 内没有完成提交：事件循环很可能被 /commit 阻塞",
+            )
+        finally:
+            inp.send_text("\x04")
+            app_thread.join(timeout=10)
 
 
 def _find_window(repl, marker):
