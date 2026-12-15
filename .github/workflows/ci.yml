@@ -4,12 +4,19 @@ on: [push, pull_request]
 
 jobs:
   lint-and-test:
-    runs-on: ubuntu-latest
+    # 主力开发平台是 Windows，代码里有大量 Windows 特化（UTF-8 重配置、mintty 降级、
+    # 子进程收尸），只在 ubuntu 上跑等于没测到这些分支；3.11 是 requires-python 下限。
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - name: Install
         run: python -m pip install -e ".[dev]"
       - name: Ruff

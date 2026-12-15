@@ -1,0 +1,89 @@
+{
+  "run_id": "real-20260902-192104",
+  "mode": "real",
+  "label": "单任务验收",
+  "git_head": "",
+  "created_at": "2026-09-02 19:21:04",
+  "model": "",
+  "config": {
+    "difficulty_max_turns": {
+      "easy": 15,
+      "medium": 20,
+      "hard": 25
+    },
+    "agent_timeout": 600,
+    "pytest_timeout": 120
+  },
+  "tasks": [
+    {
+      "task_id": "bf_calc_ops",
+      "mode": "real",
+      "status": "pass",
+      "exit_code": 0,
+      "verified": true,
+      "pytest_detail": "5 passed in 0.02s",
+      "turns": 11,
+      "prompt_tokens": 30491,
+      "completion_tokens": 1591,
+      "total_tokens": 32082,
+      "elapsed": 45.06,
+      "error": "",
+      "difficulty": "medium",
+      "category": "bugfix"
+    }
+  ],
+  "summary": {
+    "total": 1,
+    "pass": 1,
+    "fail": 0,
+    "pass_rate": 1.0,
+    "by_difficulty": {
+      "easy": {
+        "total": 0,
+        "pass": 0,
+        "fail": 0,
+        "pass_rate": 0.0
+      },
+      "medium": {
+        "total": 1,
+        "pass": 1,
+        "fail": 0,
+        "pass_rate": 1.0
+      },
+      "hard": {
+        "total": 0,
+        "pass": 0,
+        "fail": 0,
+        "pass_rate": 0.0
+      }
+    },
+    "by_category": {
+      "bugfix": {
+        "total": 1,
+        "pass": 1,
+        "fail": 0,
+        "pass_rate": 1.0
+      },
+      "feature": {
+        "total": 0,
+        "pass": 0,
+        "fail": 0,
+        "pass_rate": 0.0
+      },
+      "refactor": {
+        "total": 0,
+        "pass": 0,
+        "fail": 0,
+        "pass_rate": 0.0
+      },
+      "testwrite": {
+        "total": 0,
+        "pass": 0,
+        "fail": 0,
+        "pass_rate": 0.0
+      }
+    },
+    "total_tokens": 32082,
+    "elapsed": 45.06
+  }
+}

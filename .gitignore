@@ -6,7 +6,13 @@ build/
 .venv/
 .pytest_cache/
 .ruff_cache/
-bench/results/
+bench/results/*
+# README / M5 复盘引用到的几份结果作为可复核证据入库（其余跑分不入库）
+!bench/results/real-20260902-195602.json
+!bench/results/real-20260902-202144.json
+!bench/results/real-20260902-192104.json
+!bench/results/real-20260902-192455.server-outage.json.bak
+!bench/results/mock-20260902-193259.json
 .idea/
 .coverage
 .codebuddy/

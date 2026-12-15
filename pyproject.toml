@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=68"]
+# PEP 639（license 字符串 + license-files）需要 setuptools>=77
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,12 +9,15 @@ version = "0.1.0"
 description = "mini Claude Code —— 终端里的 AI 编程助手（零框架，从零实现 Agent Loop）"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "mncc authors" }]
 keywords = ["agent", "cli", "ai", "coding-assistant"]
 classifiers = [
     "Environment :: Console",
-    "License :: OSI Approved :: MIT License",
+    # PEP 639：license 用 SPDX 表达式（license = "MIT"），
+    # 不能再带 License :: 分类器（setuptools>=77 会直接报错）
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Code Generators",
@@ -23,6 +27,11 @@ dependencies = [
     "rich>=13.0",
     "prompt_toolkit>=3.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/wanming1122/mncc"
+Repository = "https://github.com/wanming1122/mncc"
+Issues = "https://github.com/wanming1122/mncc/issues"
 
 [project.optional-dependencies]
 dev = [
