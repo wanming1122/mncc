@@ -78,9 +78,9 @@
 - 单任务真实验收（§11 场景 6）：`--tasks bf_calc_ops` pass，11 轮 / 32,082 tokens / 45.1s
   （`bench/results/real-20260902-192104.json` 可查证）。
 - **基线**（README，模型 mimo-v2.5）：20/20，**pass_rate 100%**，总 591,382 tokens，
-  平均 8.2 轮 / 任务（按 `real-20260902-195602.json` 验算），各难度/类别均 100%。
+  平均 8.2 轮 / 任务（按 `bench/results/real-20260902-195602.json` 验算），各难度/类别均 100%。
 - **迭代 1**（README）：100% → **95%**（19/20），总 tokens +27%（750,448）；结论无效已回滚，
-  对比表由 `report.py bench/results/real-20260902-195602.json real-20260902-202144.json --md` 可再生成。
+  对比表由 `report.py bench/results/real-20260902-195602.json bench/results/real-20260902-202144.json --md` 可再生成。
 
 ## 6. 一分钟面试讲述版
 

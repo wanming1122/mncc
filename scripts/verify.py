@@ -5,7 +5,7 @@
 - 不再需要手工搭样例仓库（脚本自动建临时目录 + 样例文件）
 
 层次结构：
-1. 逻辑证明（无 LLM）：跑 pytest + ruff。232 项单测覆盖 edit 唯一命中 / diff 预览 /
+1. 逻辑证明（无 LLM）：跑 pytest + ruff。单测覆盖 edit 唯一命中 / diff 预览 /
    路径守卫穿越 / 命令黑名单 / registry 分发 / 上下文压缩等全部 M3+M4 逻辑。
 2. 装配冒烟（无 LLM）：直接调用 cli.build_registry 得到的真实 registry，断言六工具装配、
    黑名单拦截（--yolo 不解锁）、路径越界拒绝、edit diff 预览内容。

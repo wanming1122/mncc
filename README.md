@@ -4,11 +4,11 @@
 >
 > 教学向"简历级"项目：**未引入现成 Agent 框架**，Agent Loop、流式 Function Calling、两级上下文压缩与 **MCP 客户端**均按公开协议自建。
 >
-> 开发方式：全程 AI 辅助编程（Claude Code / Codex）——本人负责需求拆解、架构与接口设计、Prompt 编排与逐段审阅，再以 362 通过 / 2 跳过的测试和 20 任务评测体系做客观验证。
+> 开发方式：全程 AI 辅助编程（Claude Code / Codex）——本人负责需求拆解、架构与接口设计、Prompt 编排与逐段审阅，再以 373 项测试（覆盖率 88%）和 20 任务评测体系做客观验证。
 
 [![CI](https://github.com/wanming1122/mncc/actions/workflows/ci.yml/badge.svg)](https://github.com/wanming1122/mncc/actions/workflows/ci.yml)
 
-**当前状态：M6 完成 + 工程收尾** —— 自建 MCP 客户端（按 JSON-RPC over stdio 公开规范实现，不引第三方 SDK）+ 全屏 TUI + 会话持久化（/save /resume）+ git 集成（/diff /commit）+ CLAUDE.md 项目记忆 + 命令权限白名单（allow/deny_commands）+ CI + 发布，362 项测试全绿（362 通过 + 2 跳过，测试覆盖率 88%，含本机 `mcp__echo__echo` 端到端验收）。路线图见文末。
+**当前状态：M6 完成 + 工程收尾** —— 自建 MCP 客户端（按 JSON-RPC over stdio 公开规范实现，不引第三方 SDK）+ 全屏 TUI + 会话持久化（/save /resume）+ git 集成（/diff /commit）+ CLAUDE.md 项目记忆 + 命令权限白名单（allow/deny_commands）+ CI + 发布，373 项测试全绿（测试覆盖率 88%，含本机 `mcp__echo__echo` 端到端验收）。路线图见文末。
 
 ## 安装
 
@@ -70,6 +70,10 @@ mncc -p "修复测试"         # 非交互一次性执行；退出码 0=成功 1
 mncc -p "写点东西" --yolo  # 跳过写入确认（评测管线 / 脚本化调用必备）
 ```
 
+> ⚠️ `--yolo` 等价于"模型可以不经确认执行任意命令"：除内置黑名单外没有别的护栏，
+> 且模型看到的文件内容（含 `CLAUDE.md`）可能带有提示注入。**只在你信任的仓库里用**，
+> 不要指向来路不明的代码库。
+
 评测记账：`mncc -p "任务" --yolo --stats-json out.json` 成功结束时把 轮数/token/耗时 落盘（bench runner 用它记录每任务开销）。
 
 REPL 内：`/help` `/clear` `/model` `/context` `/compact` `/save` `/resume` `/diff` `/commit` `/exit`；Ctrl+C 中断当前任务但不退出。
@@ -107,7 +111,12 @@ python bench/report.py bench/results/<基线>.json bench/results/<迭代>.json  
 ```
 
 每轮结果落盘 `bench/results/<mode>-YYYYmmdd-HHMMSS.json`（含 git_head / label / config 快照 /
-逐任务明细 / 汇总），`report.py` 读一份出跑分表、读两份出对比表。
+逐任务明细 / 汇总），`report.py` 读一份出跑分表、读两份出对比表。README 引用的基线、
+迭代 1、事故存档五份结果已入库（其余跑分不入库），克隆下来即可复算：
+
+```bash
+python bench/report.py bench/results/real-20260902-195602.json --md   # 复现下面的基线表
+```
 
 真实 API 跑通后再填下表（数据以实测为准，`python bench/report.py <结果> --md` 生成）。
 
@@ -186,7 +195,7 @@ bench/
   report.py           # 跑分表与前后对比表生成（README 数据管道）
   tasks/              # 20 任务：meta.toml + init/ + task.md + test.py（3 个 smoke 含 cassette.json）
   results/            # 每轮跑分 JSON（git_head/label/config 快照/逐任务明细/汇总）
-tests/                # 单元测试 362 项，LLM 一律 mock，MCP 用自写/echo server
+tests/                # 单元测试 373 项，LLM 一律 mock，MCP 用自写/echo server
 ```
 
 ## 文档索引
@@ -221,14 +230,15 @@ tests/                # 单元测试 362 项，LLM 一律 mock，MCP 用自写/e
   分层注入，拼成单条 system 消息随 system 守位、不参与压缩——项目约束长期不变，
   不该被压缩成摘要丢失。
 - **局限（诚实声明）**：MCP 只实现 2024-11-05 最小子集（initialize/list/call/shutdown），
-  未覆盖采样/日志/资源等扩展协议；远端工具参数不做本地二次校验（信任 server 的
-  inputSchema）；测试覆盖以 echo server 与 stub 子进程为主，真实 filesystem server
+  未覆盖采样/日志/资源等扩展协议，server→client 请求（sampling/roots）收到即丢弃；
+  远端工具参数不做本地二次校验（信任 server 的 inputSchema）；测试覆盖以 echo server
+  与 stub 子进程为主，真实 filesystem server
   接入依赖本机 Node（可选验收）。
 
 ## 开发
 
 ```bash
-python -m pytest     # 单元测试（362 passed + 2 skipped）
+python -m pytest     # 单元测试（373 passed；无法创建符号链接的环境跳过 2 项）
 python -m pytest --cov=mncc --cov-report=term-missing  # 测试覆盖率（当前 88%）
 python -m ruff check .  # lint（零报错）
 python bench/runner.py --mode mock  # bench 管线冒烟（无 API）
