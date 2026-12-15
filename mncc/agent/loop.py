@@ -98,6 +98,9 @@ class Session:
         )
         self.messages = system
         self.total_usage = Usage()
+        # 实测上下文属于被清掉的旧会话：留着会让状态栏继续显示旧数字，
+        # 也会让 should_compact 拿旧值对刚清空的历史误触发压缩
+        self.last_prompt_tokens = None
 
     def add_usage(self, usage: Usage) -> None:
         self.total_usage = self.total_usage + usage

@@ -77,6 +77,9 @@ class McpClient:
         self._messages: queue.Queue[_InboxItem] = queue.Queue()
         self._reader: threading.Thread | None = None
         self._counter = 0
+        # 连接终止原因（EOF/协议错误）：一旦置位，后续请求立刻失败，
+        # 不必每个请求都干等满 timeout（哨兵只会被消费一次）
+        self._dead: str | None = None
 
     # ---- 生命周期（D4/D5）----
 
@@ -84,6 +87,7 @@ class McpClient:
         """Popen → initialize（版本协商）→ notifications/initialized。失败抛 McpError。"""
         if self._proc is not None:
             return
+        self._dead = None
         try:
             self._proc = subprocess.Popen(
                 [self._cfg.command, *self._cfg.args],
@@ -185,6 +189,8 @@ class McpClient:
     # ---- 内部：帧收发（reader 线程 + 按 id 关联）----
 
     def _send(self, payload: dict) -> None:
+        if self._dead is not None:
+            raise McpError(self._dead)
         if not self.alive:
             raise McpError(f"server {self._cfg.name!r} 已退出，无法发送请求")
         try:
@@ -194,7 +200,13 @@ class McpClient:
             raise McpError(f"写管道失败（server {self._cfg.name!r} 可能已退出）：{exc}") from exc
 
     def _recv(self, _id: int, timeout: float | None = None) -> dict:
-        """按 id 从队列取响应，超时抛 McpError（D5：单请求超时）。"""
+        """按 id 从队列取响应，超时抛 McpError（D5：单请求超时）。
+
+        连接已终止时直接抛缓存的终止原因：reader 的终止哨兵只会被消费一次，
+        若不缓存，后续请求就要各自等满 timeout 才知道 server 已经死了。
+        """
+        if self._dead is not None:
+            raise McpError(self._dead)
         timeout = self._timeout if timeout is None else timeout
         deadline = time.monotonic() + timeout
         while True:
@@ -206,7 +218,8 @@ class McpClient:
             except queue.Empty:
                 raise McpError(f"等待响应超时（{timeout:g}s）：server {self._cfg.name!r}") from None
             if item.msg is None:
-                raise McpError(item.error or f"server {self._cfg.name!r} 连接已关闭")
+                self._dead = item.error or f"server {self._cfg.name!r} 连接已关闭"
+                raise McpError(self._dead)
             if item.msg.get("id") == _id:
                 return item.msg
 
@@ -275,9 +288,16 @@ def attach_mcp_tools(registry: ToolRegistry, servers: list[McpServerConfig]) -> 
             client.close()
             continue
         for spec in tools:
+            if not isinstance(spec, dict):  # 协议要求对象，脏数据不该炸掉启动
+                continue
             tool_name = spec.get("name")
             if not tool_name or not isinstance(tool_name, str):
                 continue
-            registry.register(McpTool(client, cfg.name, tool_name, spec))
+            try:
+                registry.register(McpTool(client, cfg.name, tool_name, spec))
+            except ValueError as exc:
+                # 撞名（同一 server 重复列出 / 配置重名漏网）：警告后跳过该工具，
+                # 一台 server 的问题不该让整个 CLI 启动失败
+                print(f"[mcp] 跳过工具 {tool_name!r}：{exc}", file=sys.stderr)
         connected.append(client)
     return connected

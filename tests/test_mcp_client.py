@@ -181,3 +181,32 @@ def test_close_before_connect_is_noop() -> None:
     client = _client()
     client.close()
     assert client.alive is False
+
+
+def test_dead_connection_fails_fast() -> None:
+    """server 进程死后：终止原因缓存在 client 上，后续请求立即失败。
+
+    回归：reader 的终止哨兵只会被消费一次，不缓存的话第二个请求要干等满
+    timeout 才知道对端已经死了（每个工具调用白等 30s）。
+    """
+    import time
+
+    client = _client(timeout=5.0)
+    try:
+        client.connect()
+        assert client._proc is not None
+        client._proc.kill()
+        client._proc.wait()
+        deadline = time.monotonic() + 5
+        while client._reader is not None and client._reader.is_alive():
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.02)
+        with pytest.raises(McpError):  # 第一次：消费哨兵并缓存原因
+            client._recv(10_001)
+        started = time.monotonic()
+        with pytest.raises(McpError):
+            client._recv(10_002)
+        assert time.monotonic() - started < 1.0, "终止原因未缓存：又在等满 timeout"
+    finally:
+        client.close()

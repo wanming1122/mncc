@@ -283,3 +283,47 @@ def test_compact_degraded_on_empty_summary() -> None:
     _new, report = cm.compact(messages, client)
     assert report.degraded is True
     assert report.summary_chars == 0
+
+
+def _assert_message_structure_valid(messages: list[Message]) -> None:
+    """结构合法性：每条 role=tool 必须紧跟带 tool_calls 的 assistant。
+
+    OpenAI 协议要求 tool 消息与发起它的 assistant.tool_calls 成对；缺父的
+    tool 消息会让下一轮请求被服务端 400 拒绝。
+    """
+    for index, message in enumerate(messages):
+        if message["role"] != "tool":
+            continue
+        assert index > 0, "role=tool 不能是历史的第一条消息"
+        parent = messages[index - 1]
+        assert parent["role"] == "assistant" and parent.get("tool_calls"), (
+            f"第 {index} 条 role=tool 缺少父 assistant（前驱是 {parent['role']}）"
+        )
+
+
+def test_compact_degraded_trims_whole_round_not_single_message() -> None:
+    """降级删除必须按整轮进行（回归：删出孤立 role=tool 会被服务端 400 拒）。
+
+    构造：删除边界恰好落在 assistant(tool_calls) 与它的 tool 消息之间——
+    逐条删会留下没有父 assistant 的 tool 消息。
+    """
+    cm = _cm(limit=100)  # 阈值 80
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "x" * 120},  # 30 tok，删掉后仍在上限之上
+        _tool_calls_message("t1"),
+        _tool_message("t1", "y" * 292),  # 73 tok
+        {"role": "user", "content": ""},
+        {"role": "assistant", "content": "a2"},
+        {"role": "user", "content": "q3"},
+        {"role": "assistant", "content": "a3"},
+        {"role": "user", "content": "q4"},
+        {"role": "assistant", "content": "a4"},
+    ]
+    client = FakeSummaryClient(LLMError("网络失败"))
+    new_messages, report = cm.compact(messages, client)
+
+    assert report.degraded is True
+    assert new_messages[0] == messages[0]  # system 守位
+    _assert_message_structure_valid(new_messages)
+    assert cm.estimate_messages(new_messages) < 80

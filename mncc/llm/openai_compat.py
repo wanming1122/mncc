@@ -72,10 +72,16 @@ class OpenAICompatClient(LLMClient):
             # 少数兼容端点不认 stream_options 参数；若因此被拒则去掉它重试一次
             yield from self._stream_once(messages, tools, include_usage=True)
         except openai.BadRequestError as exc:
-            if "stream_options" in str(exc):
-                yield from self._stream_once(messages, tools, include_usage=False)
-            else:
+            if "stream_options" not in str(exc):
                 raise _to_friendly_error(exc) from exc
+            try:
+                yield from self._stream_once(messages, tools, include_usage=False)
+            except LLMError:
+                raise  # 已经是面向用户的错误，不再包一层
+            except Exception as retry_exc:
+                # 重试同样失败也必须翻译成 LLMError：loop 只 catch 它，
+                # 原样漏出去就是 REPL/-p 直接 traceback（不是"模型流异常"面板）
+                raise _to_friendly_error(retry_exc) from retry_exc
 
     def complete(
         self,

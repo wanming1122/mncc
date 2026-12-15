@@ -217,11 +217,23 @@ class ContextManager:
     def _degraded(
         self, messages: list[Message], before: int
     ) -> tuple[list[Message], CompactReport]:
-        """D5 降级：保留 system，从最旧的非 system 消息开始逐条删除。"""
+        """D5 降级：保留 system，按**整轮**删除最旧的对话。
+
+        为什么整轮删而不是逐条删：逐条删的边界可能落在 assistant(tool_calls)
+        与它的 tool 消息之间，产出缺父的 role=tool 消息——服务端会以 400
+        拒绝整轮请求，比上下文超限更致命。删除边界取"下一个 user 消息"，
+        删完的历史要么为空、要么从轮起点开始，结构始终合法。
+        """
         system = messages[:1] if messages and messages[0].get("role") == "system" else []
         rest = list(messages[len(system) :])
         while rest and self.estimate_messages(system + rest) >= self._threshold_tokens():
-            del rest[0]
+            # 头部到下一条 user 之前的所有消息属于同一轮，整段一起删；
+            # 没有下一条 user 时删光（只剩 system 也是合法历史）
+            cut = next(
+                (i for i in range(1, len(rest)) if rest[i].get("role") == "user"),
+                len(rest),
+            )
+            del rest[:cut]
         trimmed = system + rest
         return trimmed, CompactReport(before, self.estimate_messages(trimmed), 0, degraded=True)
 

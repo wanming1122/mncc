@@ -128,6 +128,18 @@ class TestMcpServersInlineTable:
         cfg = load_config(None, global_path=g, project_path=tmp_path / "nope")
         assert [s["name"] for s in cfg.mcp_servers] == ["echo", "fs"]
 
+    def test_duplicate_server_name_rejected(self, tmp_path) -> None:
+        """重名 server 会让 mcp__<name>__<tool> 撞名、注册时抛 ValueError；配置期就拒绝。"""
+        text = (
+            "mcp_servers = ["
+            '{ name = "echo", command = "python" }, '
+            '{ name = "echo", command = "python" }'
+            "]"
+        )
+        g = self._write(tmp_path / "g.toml", text)
+        with pytest.raises(ConfigError, match="重复"):
+            load_config(None, global_path=g, project_path=tmp_path / "nope")
+
     @pytest.mark.parametrize("bad_name", ['"Echo"', '"echo server"', '"echo!"'])
     def test_invalid_name_rejected(self, tmp_path, bad_name: str) -> None:
         g = self._write(

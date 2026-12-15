@@ -78,8 +78,13 @@ def has_changes(cwd: Path | None = None) -> bool:
 
 
 def commit(message: str, *, cwd: Path | None = None) -> str:
-    """执行 git commit -m。失败抛 GitError（带 git 的 stderr 原文）。"""
-    result = run_git(["commit", "-m", message], cwd=cwd)
+    """执行 git commit -a -m。失败抛 GitError（带 git 的 stderr 原文）。
+
+    -a 是必须的：diff() 预览的是 staged + unstaged 的合并结果，而 commit 默认
+    只提交 index——刚改完还没 add 的文件会让 `/commit` 报 "no changes added to
+    commit"（预览与提交对象必须是同一份改动）。
+    """
+    result = run_git(["commit", "-a", "-m", message], cwd=cwd)
     if not result.ok:
         raise GitError(f"git commit 失败：{result.stderr.strip() or result.stdout.strip()}")
     return result.stdout.rstrip()

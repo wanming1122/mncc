@@ -129,6 +129,7 @@ def _validate_mcp_servers(value: object) -> tuple[dict[str, object], ...]:
     if not isinstance(value, list):
         raise ConfigError("配置项 mcp_servers 必须是数组")
     validated: list[dict[str, object]] = []
+    seen_names: set[str] = set()
     for idx, entry in enumerate(value):
         if not isinstance(entry, dict):
             raise ConfigError(f"配置项 mcp_servers[{idx}] 必须是内联表 {{ name, command, args }}")
@@ -141,6 +142,13 @@ def _validate_mcp_servers(value: object) -> tuple[dict[str, object], ...]:
             raise ConfigError(
                 f"配置项 mcp_servers[{idx}] 的 name 只能包含小写字母/数字/下划线/连字符：{name!r}"
             )
+        if name in seen_names:
+            # 重名会让 mcp__<server>__<tool> 命名空间撞名：第二个 server 的工具
+            # 注册时抛 ValueError，启动直接崩，所以配置期就拒绝
+            raise ConfigError(
+                f"配置项 mcp_servers[{idx}] 的 server 名重复：{name!r}（每台 server 需唯一）"
+            )
+        seen_names.add(name)
         if not isinstance(command, str) or not command.strip():
             raise ConfigError(f"配置项 mcp_servers[{idx}] 的 command 必须是非空字符串")
         if not isinstance(args, list) or any(not isinstance(a, str) for a in args):

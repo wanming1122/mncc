@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ..safety import PathGuard
+from ..safety import PathGuard, SafetyViolation
 from .base import Tool, ToolError
 
 # 树形/递归遍历统一忽略的目录与文件模式（§4.3）
@@ -171,6 +171,12 @@ class GrepTool(Tool):
         out: list[str] = []
         truncated = False
         for f in self._iter_files(base, glob):
+            try:
+                # 与 read_file 同一道闸门：软链/联接点可能指向工作区外，
+                # os.walk 只保证不递归目录软链（Windows 联接点仍会进入）
+                f = self._guard.resolve(str(f))
+            except SafetyViolation:
+                continue
             try:
                 size = f.stat().st_size
             except OSError:

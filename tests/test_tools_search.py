@@ -91,6 +91,29 @@ def test_list_dir_symlink_dir_not_followed(ls, tmp_path: Path) -> None:
 # ---- grep ----
 
 
+def test_grep_symlink_file_not_followed(grep, tmp_path: Path) -> None:
+    """软链文件可能指向工作区外：grep 不得跟随读取（read_file 对同一路径报越界）。
+
+    回归：os.walk 不递归目录软链，但软链文件会被列出并 read_bytes，
+    绕过了 PathGuard 的"文件操作只在工作区内"约定。
+    """
+    import os
+
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("TOP_SECRET_TOKEN=abc123\n", encoding="utf-8")
+    try:
+        os.symlink(secret, tmp_path / "link.txt")
+    except OSError:
+        pytest.skip("当前环境无法创建符号链接")
+
+    out = grep.run("TOP_SECRET", path=".")
+
+    assert "abc123" not in out  # 工作区外内容没有泄漏
+    assert "link.txt" not in out
+
+
 def test_grep_output_format(grep, tmp_path: Path) -> None:
     (tmp_path / "a.py").write_text("import os\nprint(os.getcwd())\n", encoding="utf-8")
     out = grep.run("os\\.getcwd", path=".")

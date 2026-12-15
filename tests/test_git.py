@@ -80,3 +80,20 @@ def test_commit_failure_raises_with_stderr(monkeypatch) -> None:
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(GitError, match="nothing to commit"):
         commit("feat: x")
+
+
+def test_commit_includes_unstaged_tracked_changes(monkeypatch) -> None:
+    """commit 必须带 -a：/commit 预览的是 staged+unstaged 合并 diff。
+
+    回归：只提交 index 时，"刚改完还没 git add"的常见场景会报
+    no changes added to commit——预览过的改动提交不了。
+    """
+    seen: list[list[str]] = []
+
+    def fake_run(args, **kwargs):
+        seen.append(args)
+        return _FakeRunResult(0, b"[master abc123] feat: x\n", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert commit("feat: x") == "[master abc123] feat: x"
+    assert seen == [["git", "commit", "-a", "-m", "feat: x"]]

@@ -555,7 +555,10 @@ def _write_stats(path: str, result: LoopResult) -> None:
         "elapsed": round(result.elapsed, 2),
         "chars": len(result.content),
     }
-    Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    path_obj = Path(path)
+    # 任务已经跑完（token 已花掉）：父目录不存在不该让记账失败
+    path_obj.parent.mkdir(parents=True, exist_ok=True)
+    path_obj.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _print_startup_error(exc: Exception) -> None:

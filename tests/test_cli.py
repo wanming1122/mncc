@@ -65,8 +65,11 @@ def test_clear_resets_history(ctx) -> None:
     repl, _buf = ctx
     repl["session"].add_user("u")
     repl["session"].add_assistant("a")
+    repl["session"].last_prompt_tokens = 123_456  # /clear 前的实测上下文
     assert call(repl, "/clear") is True
     assert [m["role"] for m in repl["session"].messages] == ["system"]
+    # 实测值属于旧会话：留着会让状态栏显示旧数字、压缩判据也会拿它误触发
+    assert repl["session"].last_prompt_tokens is None
 
 
 def test_exit_returns_false(ctx) -> None:
@@ -361,6 +364,17 @@ def test_main_print_mode_stats_json_written(fake_deps, capsys, tmp_path: Path) -
     assert payload["total_tokens"] == 5
     assert payload["chars"] == 2  # 回复 "好的" 两个字符
     assert payload["elapsed"] >= 0
+
+
+def test_stats_json_creates_missing_parent_dir(fake_deps, capsys, tmp_path: Path) -> None:
+    """--stats-json 指向不存在的子目录时自动建目录：任务已经跑完（花了 token），
+    记账不能因为路径不存在丢掉。"""
+    import json
+
+    fake_deps(ReplyClient())
+    stats = tmp_path / "nested" / "deeper" / "stats.json"
+    assert main(["-p", "你好", "--stats-json", str(stats)]) == EXIT_OK
+    assert json.loads(stats.read_text(encoding="utf-8"))["status"] == "completed"
 
 
 def test_main_print_mode_llm_error_stats_recorded(fake_deps, capsys, tmp_path: Path) -> None:

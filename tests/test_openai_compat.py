@@ -173,6 +173,18 @@ def test_other_bad_request_is_mapped(install_fake_openai) -> None:
         list(_make_client().stream(MESSAGES))
 
 
+def test_stream_options_retry_failure_is_mapped(install_fake_openai) -> None:
+    """降级重试再失败时也必须翻译成 LLMError（loop 只认 LLMError，否则 traceback）。"""
+    error = _http_error(openai.BadRequestError, 400, "Unsupported parameter: 'stream_options'")
+    holder = install_fake_openai([], error=error)  # 两次请求都失败
+
+    with pytest.raises(LLMError) as excinfo:
+        list(_make_client().stream(MESSAGES))
+
+    assert "400" in str(excinfo.value)
+    assert len(holder["completions"].calls) == 2  # 确实降级重试过一次
+
+
 def test_auth_error_mapped(install_fake_openai) -> None:
     install_fake_openai([], error=_http_error(openai.AuthenticationError, 401))
     with pytest.raises(LLMError, match="API key"):
