@@ -1,0 +1,3 @@
+# 统一行尾为 LF：仓库里全是 Python/Markdown/TOML，CRLF 只会带来 diff 噪声，
+# 以及 Windows 上每次 add 都刷一遍 "LF will be replaced by CRLF" 的警告。
+* text=auto eol=lf
